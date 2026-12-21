@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cu135
+torch
+numpy
+pandas
+tqdm
+seaborn
+torchinfo
+scikit-learn
