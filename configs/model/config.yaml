@@ -1,0 +1,36 @@
+# Helios model configuration.
+# Every architecture hyperparameter lives here. vocab_size is not set here:
+# it comes from the tokenizer and is passed to HybridTransformer directly.
+
+model:
+  name: helios
+  variant: solar
+  version: 0.0.1
+  description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and full Attention Residuals
+
+architecture:
+  dim: 512                     # residual stream width
+  n_stages: 12                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
+
+attention:
+  num_heads: 8                 # shared by KDA, sliding window and MLA; head_dim = dim / num_heads
+
+  kda:                         # Kimi Delta Attention (flash-linear-attention kernels, CUDA only)
+    mode: chunk                # chunk | fused_recurrent (training always uses chunk)
+
+  sliding_window:
+    window_size: 128           # tokens each position can attend back to
+
+  mla:                         # gated multi-head latent attention (global, no positional encoding)
+    kv_latent_dim: 64          # shared compressed K/V width
+    dropout: 0.0
+
+moe:                           # latent mixture of experts
+  num_experts: 32
+  top_k: 2
+  latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
+  expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
+
+attn_res:                      # full Attention Residuals (softmax over depth)
+  checkpoint: true             # recompute the depth mix in backward (keeps memory at O(L) instead of O(L^2))

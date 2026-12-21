@@ -6,3 +6,5 @@ tqdm
 seaborn
 torchinfo
 scikit-learn
+flash-linear-attention
+pyyaml

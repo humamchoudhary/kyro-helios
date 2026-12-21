@@ -1,0 +1,20 @@
+train:
+  # Training Loop
+  epochs: 64
+  btach_size: 64
+
+  # Optimzer
+  learning_rate: 1e-3
+  weight_decay: 1e-4
+
+  # Checkpoints
+  checkpoints: true
+  checkpoint_dir: "artifacts/checkpoints"
+  early_stopping_patience: 10
+  seed: 42
+
+runs:
+  path: "artifacts/runs"
+
+exports:
+  path: "artifacts/exports"
