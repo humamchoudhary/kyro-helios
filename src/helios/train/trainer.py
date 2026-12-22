@@ -105,7 +105,7 @@ class Trainer:
         self.eval_data = TokenDataset(processed / "eval", tc.data.seq_len)
 
         # Model, optimizer, scheduler, grad scaler
-        self.model = HybridTransformer(self.vocab_size, model_config)
+        self.model = HybridTransformer(self.vocab_size, model_config).to(self.device)
         self.optimizer = build_optimizer(self.model, tc.optimizer, self.device)
         self.scheduler = build_scheduler(self.optimizer, tc.scheduler, tc.train.max_steps)
         self.scaler = torch.amp.GradScaler("cuda", enabled=tc.run.precision == "fp16")

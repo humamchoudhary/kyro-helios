@@ -98,7 +98,7 @@ class StageGroup(nn.Module):
 
     def forward(self, outs, keys):
         for stage in self.stages:
-            out,keys = stage(outs, keys)
+            out, keys = stage(outs, keys)
         return outs, keys
 
 
@@ -119,8 +119,8 @@ class HybridTransformer(nn.Module):
 
         # N stages
         stages = [Stage(self.config) for _ in range(self.config.architecture.n_stages)]
+        group_size = self.config.sharding.stage_group
         if self.config.sharding.shard:
-            group_size = self.config.sharding.stage_group
             self.stages = nn.ModuleList(
                 [
                     StageGroup(stages[i : i + group_size])
@@ -128,7 +128,12 @@ class HybridTransformer(nn.Module):
                 ]
             )
         else:
-            self.stages = nn.ModuleList(stages)
+            self.stages = nn.ModuleList(
+                [
+                    StageGroup(stages[i : i + group_size])
+                    for i in range(0, len(stages), group_size)
+                ]
+            )
 
         # Final depth mix: the LM head also picks across all layer outputs
         self.out_mixer = DepthMixer(dim, use_checkpoint=self.config.attn_res.checkpoint)
@@ -219,21 +224,21 @@ if __name__ == "__main__":
 
     device = "cuda"
 
-    model = HybridTransformer(vocab_size=vocab_size, config=config)
+    model = HybridTransformer(vocab_size=vocab_size, config=config).to(device)
 
-    # tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
-    #
-    # with torch.autocast(device, dtype=torch.bfloat16):
-    #     logits = model(tokens)
-    #
-    #     summary(
-    #         model,
-    #         input_data=tokens,
-    #         depth=4,
-    #         col_names=["input_size", "output_size", "num_params", "trainable"],
-    #         verbose=1,
-    #     )
-    #
-    # print(logits.shape)
-    model_size(model)
+    tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
+
+    with torch.autocast(device, dtype=torch.bfloat16):
+        logits = model(tokens)
+
+        summary(
+            model,
+            input_data=tokens,
+            depth=4,
+            col_names=["input_size", "output_size", "num_params", "trainable"],
+            verbose=1,
+        )
+
+    print(logits.shape)
+    # model_size(model)
     # [2, 128, vocab_size]
