@@ -15,7 +15,7 @@ tokenizer:
 
 architecture:
   dim: 512                     # residual stream width
-  n_stages: 13                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  n_stages: 32                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
 
 attention:
@@ -32,7 +32,7 @@ attention:
     dropout: 0.0
 
 moe:                           # latent mixture of experts
-  num_experts: 128
+  num_experts: 256
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
