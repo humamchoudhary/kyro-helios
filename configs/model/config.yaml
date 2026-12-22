@@ -1,6 +1,6 @@
 # Helios model configuration.
 # Every architecture hyperparameter lives here. vocab_size is not set here:
-# it comes from the tokenizer and is passed to HybridTransformer directly.
+# it is taken from the tokenizer below (padded up to pad_vocab_to_multiple_of).
 
 model:
   name: helios
@@ -8,9 +8,14 @@ model:
   version: 0.0.1
   description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and full Attention Residuals
 
+tokenizer:
+  name: HuggingFaceTB/SmolLM2-135M          # Hugging Face tokenizer id (transformers.AutoTokenizer)
+  eos_token: "<|endoftext|>"     # separates documents in training data; stop token when sampling
+  pad_vocab_to_multiple_of: 128  # embedding/LM head size is rounded up for faster matmuls
+
 architecture:
   dim: 512                     # residual stream width
-  n_stages: 12                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  n_stages: 6                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
 
 attention:
@@ -27,7 +32,7 @@ attention:
     dropout: 0.0
 
 moe:                           # latent mixture of experts
-  num_experts: 32
+  num_experts: 6
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert

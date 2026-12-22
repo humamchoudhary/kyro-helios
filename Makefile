@@ -9,7 +9,8 @@ $(VENV):
 	$(PY) -m venv $(VENV)
 	$(PIP) install --upgrade pip pip-tools
 
-.PHONY: install install-train install-infer train eval infer clean model version
+
+.PHONY: install install-train install-infer prepare-data train test eval infer clean model version
 
 install: install-train
 
@@ -20,6 +21,18 @@ install-infer: $(VENV)
 	$(PIP) install -r requirements/infer.txt
 
 
+prepare-data: $(VENV)
+	$(VENV)/bin/python scripts/prepare_data.py $(ARGS)
+
+# make train                     (resume: make train ARGS="--resume artifacts/checkpoints/<run>")
 train: $(VENV) install
 	clear
-	$(PY) scripts/train.py
+	$(VENV)/bin/python scripts/train.py $(ARGS)
+
+# make infer ARGS='"The history of science" --max-new-tokens 80'
+infer: $(VENV)
+	$(VENV)/bin/python scripts/infer.py $(ARGS)
+
+test: $(VENV)
+	$(VENV)/bin/python -m pytest -q
+

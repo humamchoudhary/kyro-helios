@@ -2,15 +2,14 @@
 
 The dataclasses mirror the YAML layout one-to-one. Unknown keys raise an error,
 so a typo in the YAML fails loudly instead of being silently ignored.
+vocab_size is not part of the config: it comes from the tokenizer named here.
 """
 
-from dataclasses import asdict, dataclass, field, fields, is_dataclass
-from pathlib import Path
-from typing import get_type_hints
+from dataclasses import dataclass, field
 
-import yaml
+from helios.utils.config import REPO_ROOT, build_dataclass, read_yaml, to_plain
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "model" / "config.yaml"
+DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "model" / "config.yaml"
 
 
 @dataclass
@@ -23,6 +22,13 @@ class ModelInfo:
     @property
     def full_name(self):
         return f"{self.name}-{self.variant}-{self.version}"
+
+
+@dataclass
+class TokenizerConfig:
+    name: str = "Qwen/Qwen3-0.6B"   # Hugging Face tokenizer id (loaded with transformers.AutoTokenizer)
+    eos_token: str = "<|endoftext|>"  # document separator in training data, stop token when sampling
+    pad_vocab_to_multiple_of: int = 128
 
 
 @dataclass
@@ -72,6 +78,7 @@ class AttnResConfig:
 @dataclass
 class HeliosConfig:
     model: ModelInfo = field(default_factory=ModelInfo)
+    tokenizer: TokenizerConfig = field(default_factory=TokenizerConfig)
     architecture: ArchitectureConfig = field(default_factory=ArchitectureConfig)
     attention: AttentionConfig = field(default_factory=AttentionConfig)
     moe: MoEConfig = field(default_factory=MoEConfig)
@@ -88,46 +95,19 @@ class HeliosConfig:
             )
         if self.attention.kda.mode not in ("chunk", "fused_recurrent"):
             raise ValueError(f"attention.kda.mode must be 'chunk' or 'fused_recurrent', got {self.attention.kda.mode!r}")
+        if self.tokenizer.pad_vocab_to_multiple_of < 1:
+            raise ValueError("tokenizer.pad_vocab_to_multiple_of must be >= 1")
 
     @classmethod
     def from_dict(cls, data):
-        return _build(cls, data or {}, prefix="")
+        return build_dataclass(cls, data or {})
 
     @classmethod
     def from_yaml(cls, path=DEFAULT_CONFIG_PATH):
-        with open(path) as f:
-            return cls.from_dict(yaml.safe_load(f))
+        return cls.from_dict(read_yaml(path))
 
     def to_dict(self):
-        return asdict(self)
-
-
-def _build(cls, data, prefix):
-    if not isinstance(data, dict):
-        raise TypeError(f"config section '{prefix or 'root'}' must be a mapping, got {type(data).__name__}")
-
-    hints = get_type_hints(cls)
-    known = {f.name for f in fields(cls)}
-
-    unknown = set(data) - known
-    if unknown:
-        raise KeyError(f"unknown config key(s) in '{prefix or 'root'}': {sorted(unknown)}")
-
-    kwargs = {}
-    for name, value in data.items():
-        hint = hints[name]
-        key = f"{prefix}.{name}" if prefix else name
-        if is_dataclass(hint):
-            kwargs[name] = _build(hint, value, key)
-        elif hint is bool and not isinstance(value, bool):
-            raise TypeError(f"config key '{key}' must be true/false, got {value!r}")
-        elif hint is int and isinstance(value, float) and not value.is_integer():
-            raise TypeError(f"config key '{key}' must be an integer, got {value!r}")
-        else:
-            # YAML reads "0.0.1" as a string but 1.0 as a float; coerce to the declared type
-            kwargs[name] = hint(value)
-
-    return cls(**kwargs)
+        return to_plain(self)
 
 
 def load_config(path=None):

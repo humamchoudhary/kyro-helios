@@ -12,6 +12,7 @@ from helios.models.blocks import (
 from helios.models.config import HeliosConfig, load_config
 
 
+
 class Stage(nn.Module):
     """N x (HybridAttention + MoE) then 1 x (Gated MLA + MoE).
 
@@ -73,6 +74,7 @@ class Stage(nn.Module):
 
 class HybridTransformer(nn.Module):
     def __init__(self, vocab_size, config: HeliosConfig | None = None):
+        # vocab_size comes from the tokenizer: helios.data.tokenizer.model_vocab_size
         super().__init__()
 
         # All hyperparameters come from configs/model/config.yaml unless a config is passed
@@ -96,7 +98,17 @@ class HybridTransformer(nn.Module):
         # Language model head
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
+
+
     def forward(self, input_ids):
+        # [B, T, dim] -> [B, T, vocab_size]
+        return self.lm_head(self.hidden_states(input_ids))
+
+    def hidden_states(self, input_ids):
+        """Final normalized hidden states [B, T, dim], before the LM head.
+
+        Training uses this with a chunked loss so the full logits are never built.
+        """
         # [B, T] -> [B, T, dim]
         x = self.embedding(input_ids)
 
@@ -109,12 +121,7 @@ class HybridTransformer(nn.Module):
 
         x = self.out_mixer(outs, keys)
 
-        x = self.norm(x)
-
-        # [B, T, dim] -> [B, T, vocab_size]
-        logits = self.lm_head(x)
-
-        return logits
+        return self.norm(x)
 
 
 # Example (CUDA only: KDA runs on flash-linear-attention's Triton kernels)
@@ -123,19 +130,22 @@ if __name__ == "__main__":
 
     from torchinfo import summary
 
+    from helios.data.tokenizer import load_tokenizer, model_vocab_size
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=None, help="model config YAML (default: configs/model/config.yaml)")
-    parser.add_argument("--vocab-size", type=int, default=32000)
     args = parser.parse_args()
 
     config = load_config(args.config)
-    print(f"Model: {config.model.full_name}")
+    tokenizer = load_tokenizer(config.tokenizer)
+    vocab_size = model_vocab_size(tokenizer, config.tokenizer)
+    print(f"Model: {config.model.full_name} | tokenizer {config.tokenizer.name} | vocab {vocab_size}")
 
     device = "cuda"
 
-    model = HybridTransformer(vocab_size=args.vocab_size, config=config).to(device)
+    model = HybridTransformer(vocab_size=vocab_size, config=config).to(device)
 
-    tokens = torch.randint(0, args.vocab_size, (2, 128), device=device)
+    tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
 
     with torch.autocast(device, dtype=torch.bfloat16):
         logits = model(tokens)

@@ -1,0 +1,23 @@
+# Data preparation (scripts/prepare_data.py).
+# Tokenizes the source once with the tokenizer from configs/model/config.yaml
+# and writes data/processed/{train,eval}/tokens.bin + meta.json.
+
+source: hf                     # hf | local
+
+hf:                            # Hugging Face dataset
+  name: HuggingFaceFW/fineweb-edu
+  subset: sample-10BT          # dataset config name, or null
+  split: train
+  text_field: text
+  streaming: true              # stream instead of downloading the whole dataset
+
+local:                         # local files
+  path: data/raw
+  patterns: ["**/*.txt", "**/*.jsonl"]   # each .txt file = one document; each .jsonl line = one document
+  text_field: text             # field read from each .jsonl line
+
+output_dir: data/processed
+max_documents: 50000           # cap on documents read (null = whole source); ~50M tokens for fineweb-edu
+min_characters: 32             # skip documents shorter than this
+eval_fraction: 0.005           # share of documents held out for eval (every 1/eval_fraction-th document)
+tokenize_batch_size: 1000

@@ -1,0 +1,18 @@
+# Checkpoints
+artifacts/checkpoints/
+checkpoints/
+
+# Large data / model files
+data/processed/
+data/raw/
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/

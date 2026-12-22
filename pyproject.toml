@@ -17,6 +17,12 @@ dependencies = [
     "scikit-learn",
     "flash-linear-attention",
     "pyyaml",
+    "transformers",
+    "datasets",
+    "safetensors",
+    "matplotlib",
+    "bitsandbytes",
+    "rich",
 ]
 
 [project.optional-dependencies]
