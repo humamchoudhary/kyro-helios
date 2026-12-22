@@ -9,7 +9,7 @@ model:
   description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and full Attention Residuals
 
 tokenizer:
-  name:  HuggingFaceTB/SmolLM2-135M          # Hugging Face tokenizer id (transformers.AutoTokenizer)
+  name: Qwen/Qwen3-0.6B          # Hugging Face tokenizer id (transformers.AutoTokenizer)
   eos_token: "<|endoftext|>"     # separates documents in training data; stop token when sampling
   pad_vocab_to_multiple_of: 128  # embedding/LM head size is rounded up for faster matmuls
 
