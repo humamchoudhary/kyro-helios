@@ -20,13 +20,6 @@ from helios.models.blocks import (
 )
 from helios.models.config import HeliosConfig, load_config
 
-# Initialize distributed environment
-local_rank = int(os.environ["LOCAL_RANK"])
-torch.cuda.set_device(local_rank)
-
-dist.init_process_group("nccl")
-
-mesh = init_device_mesh("cuda", (dist.get_world_size(),))
 
 
 class Stage(nn.Module):
@@ -145,6 +138,14 @@ class HybridTransformer(nn.Module):
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
         if self.config.sharding.shard:
+            # Initialize distributed environment
+            local_rank = int(os.environ["LOCAL_RANK"])
+            torch.cuda.set_device(local_rank)
+
+            dist.init_process_group("nccl")
+
+            mesh = init_device_mesh("cuda", (dist.get_world_size(),))
+
             # Shard each top-level component.
             fully_shard(self.embedding, mesh=mesh, offload_policy=offload)
 
