@@ -1,5 +1,5 @@
 # Checkpoints
-artifacts/checkpoints/
+artifacts/checkpoints/*
 checkpoints/
 
 # Large data / model files
