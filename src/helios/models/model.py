@@ -3,6 +3,7 @@ import os
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+from torch.cuda import graph_pool_handle
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import (
     CPUOffloadPolicy,
@@ -90,6 +91,17 @@ class Stage(nn.Module):
         return outs, keys
 
 
+class StageGroup(nn.Module):
+    def __init__(self, stages):
+        super().__init__()
+        self.stages = nn.ModuleList(stages)
+
+    def forward(self, outs, keys):
+        for stage in self.stages:
+            out,keys = stage(outs, keys)
+        return outs, keys
+
+
 class HybridTransformer(nn.Module):
     def __init__(self, vocab_size, config: HeliosConfig | None = None):
         # vocab_size comes from the tokenizer: helios.data.tokenizer.model_vocab_size
@@ -100,15 +112,23 @@ class HybridTransformer(nn.Module):
         self.config = config if config is not None else load_config()
         dim = self.config.architecture.dim
 
-        offload = CPUOffloadPolicy(pin_memory=True)
+        offload = CPUOffloadPolicy(pin_memory=False)
 
         # Token embedding
         self.embedding = nn.Embedding(vocab_size, dim)
 
         # N stages
-        self.stages = nn.ModuleList(
-            [Stage(self.config) for _ in range(self.config.architecture.n_stages)]
-        )
+        stages = [Stage(self.config) for _ in range(self.config.architecture.n_stages)]
+        if self.config.sharding.shard:
+            group_size = self.config.sharding.stage_group
+            self.stages = nn.ModuleList(
+                [
+                    StageGroup(stages[i : i + group_size])
+                    for i in range(0, len(stages), group_size)
+                ]
+            )
+        else:
+            self.stages = nn.ModuleList(stages)
 
         # Final depth mix: the LM head also picks across all layer outputs
         self.out_mixer = DepthMixer(dim, use_checkpoint=self.config.attn_res.checkpoint)
@@ -166,13 +186,13 @@ def model_size(model):
         total_params += param.numel()
 
     total_bytes = sum(
-        param.numel() * param.element_size()
-        for param in model.parameters()
+        param.numel() * param.element_size() for param in model.parameters()
     )
 
     print(f"Parameters: {total_params:,}")
     print(f"Parameter memory: {total_bytes / 1024**3:.3f} GB")
     print(f"Parameter memory: {total_bytes / 1024**2:.2f} MB")
+
 
 # Example (CUDA only: KDA runs on flash-linear-attention's Triton kernels)
 if __name__ == "__main__":

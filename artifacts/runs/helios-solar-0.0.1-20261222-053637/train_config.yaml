@@ -1,0 +1,50 @@
+run:
+  name: null
+  seed: 42
+  device: cuda
+  precision: bf16
+  compile: false
+data:
+  processed_dir: data/processed
+  seq_len: 128
+train:
+  max_steps: 20000
+  batch_size: 4
+  grad_accum_steps: 8
+  grad_clip: 1.0
+  log_every: 10
+  early_stopping_patience: 0
+  display: rich
+eval:
+  every: 500
+  batches: 50
+  batch_size: 4
+  sample_prompts:
+  - The history of science
+  sample_max_new_tokens: 48
+  sample_temperature: 0.8
+  sample_top_k: 50
+optimizer:
+  name: adamw
+  learning_rate: 0.0003
+  betas:
+  - 0.9
+  - 0.95
+  eps: 1.0e-08
+  weight_decay: 0.1
+  fused: true
+scheduler:
+  name: cosine
+  warmup_steps: 500
+  min_lr_ratio: 0.1
+checkpoint:
+  enabled: true
+  dir: artifacts/checkpoints
+  save_every: 1000
+  keep_last: 3
+  save_best: true
+  resume_from: null
+runs:
+  path: artifacts/runs
+exports:
+  path: artifacts/exports

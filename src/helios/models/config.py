@@ -77,6 +77,8 @@ class AttnResConfig:
 @dataclass
 class ShardingConfig:
     shard: bool = False
+    stage_group: int = 1
+
 
 @dataclass
 class HeliosConfig:

@@ -9,13 +9,13 @@ model:
   description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and full Attention Residuals
 
 tokenizer:
-  name: Qwen/Qwen3-0.6B          # Hugging Face tokenizer id (transformers.AutoTokenizer)
+  name: HuggingFaceTB/SmolLM2-135M          # Hugging Face tokenizer id (transformers.AutoTokenizer)
   eos_token: "<|endoftext|>"     # separates documents in training data; stop token when sampling
   pad_vocab_to_multiple_of: 128  # embedding/LM head size is rounded up for faster matmuls
 
 architecture:
   dim: 512                     # residual stream width
-  n_stages: 32                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  n_stages: 20                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
 
 attention:
@@ -32,7 +32,7 @@ attention:
     dropout: 0.0
 
 moe:                           # latent mixture of experts
-  num_experts: 256
+  num_experts: 32
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
@@ -43,3 +43,4 @@ attn_res:                      # full Attention Residuals (softmax over depth)
 
 sharding:
   shard: true
+  stage_group: 5

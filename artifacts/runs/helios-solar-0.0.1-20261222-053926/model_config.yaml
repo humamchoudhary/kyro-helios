@@ -1,0 +1,33 @@
+model:
+  name: helios
+  variant: solar
+  version: 0.0.1
+  description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE
+    and full Attention Residuals
+tokenizer:
+  name: HuggingFaceTB/SmolLM2-135M
+  eos_token: <|endoftext|>
+  pad_vocab_to_multiple_of: 128
+architecture:
+  dim: 512
+  n_stages: 24
+  hybrid_layers_per_stage: 3
+attention:
+  num_heads: 8
+  kda:
+    mode: chunk
+  sliding_window:
+    window_size: 128
+  mla:
+    kv_latent_dim: 64
+    dropout: 0.0
+moe:
+  num_experts: 64
+  top_k: 2
+  latent_dim: 256
+  expert_hidden_dim: 256
+attn_res:
+  checkpoint: true
+sharding:
+  shard: true
+  stage_group: 4

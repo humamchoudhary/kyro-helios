@@ -1,0 +1,4 @@
+2026-12-22 05:46:10 | INFO    | run helios-solar-0.0.1-20261222-054604 | model helios-solar-0.0.1
+2026-12-22 05:46:10 | INFO    | params 405,797,104 | vocab 49152 | tokens/step 4,096 | max steps 20000 | precision bf16
+2026-12-22 05:46:10 | INFO    | train tokens 53,368,120 | eval tokens 227,650
+2026-12-22 05:46:10 | INFO    | outputs: /home/humam/kyro/products/kyro-helios/artifacts/runs/helios-solar-0.0.1-20261222-054604 | checkpoints: /home/humam/kyro/products/kyro-helios/artifacts/checkpoints/helios-solar-0.0.1-20261222-054604
