@@ -28,7 +28,7 @@ prepare-data: $(VENV)
 train: $(VENV) install
 	clear
 	# $(VENV)/bin/python scripts/train.py $(ARGS)
-	$(VENV)/bin/torchrun --standalone --nnodes=1 --nproc-per-node=1 scripts/train.py $(ARGS)
+	$(VENV)/bin/torchrun --standalone --nnodes=1 --nproc-per-node=2 scripts/train.py $(ARGS)
 
 # make infer ARGS='"The history of science" --max-new-tokens 80'
 infer: $(VENV)
