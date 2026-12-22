@@ -15,7 +15,7 @@ tokenizer:
 
 architecture:
   dim: 512                     # residual stream width
-  n_stages: 20                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  n_stages: 10                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
 
 attention:
@@ -32,7 +32,7 @@ attention:
     dropout: 0.0
 
 moe:                           # latent mixture of experts
-  num_experts: 64
+  num_experts: 10
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
@@ -42,6 +42,6 @@ attn_res:                      # full Attention Residuals (softmax over depth)
 
 
 sharding:
-  shard: true          # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
+  shard: false          # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
   cpu_offload: false   # keep shards in CPU RAM instead of GPU memory (slower, saves VRAM)
-  stage_group: 5
+  stage_group: 1

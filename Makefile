@@ -25,7 +25,7 @@ prepare-data: $(VENV)
 	$(VENV)/bin/python scripts/prepare_data.py $(ARGS)
 
 # Number of GPUs to use. The model is sharded across them when sharding.shard is true.
-NGPU ?= 2
+NGPU ?= 1
 
 # make train                     (resume: make train ARGS="--resume artifacts/checkpoints/<run>")
 # make train NGPU=1              (single GPU)

@@ -10,7 +10,7 @@ tokenizer:
   pad_vocab_to_multiple_of: 128
 architecture:
   dim: 512
-  n_stages: 20
+  n_stages: 8
   hybrid_layers_per_stage: 3
 attention:
   num_heads: 8
@@ -22,12 +22,13 @@ attention:
     kv_latent_dim: 64
     dropout: 0.0
 moe:
-  num_experts: 64
+  num_experts: 4
   top_k: 2
   latent_dim: 256
   expert_hidden_dim: 256
 attn_res:
   checkpoint: true
 sharding:
-  shard: true
-  stage_group: 2
+  shard: false
+  cpu_offload: false
+  stage_group: 1

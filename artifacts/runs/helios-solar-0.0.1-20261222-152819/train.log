@@ -1,0 +1,8 @@
+2026-12-22 15:28:19 | INFO    | run helios-solar-0.0.1-20261222-152819 | model helios-solar-0.0.1
+2026-12-22 15:28:19 | INFO    | params 157,626,048 | vocab 49152 | tokens/step 4,096 | max steps 20000 | precision bf16
+2026-12-22 15:28:19 | INFO    | train tokens 53,368,120 | eval tokens 227,650
+2026-12-22 15:28:19 | INFO    | outputs: /home/humam/kyro/products/kyro-helios/artifacts/runs/helios-solar-0.0.1-20261222-152819 | checkpoints: /home/humam/kyro/products/kyro-helios/artifacts/checkpoints/helios-solar-0.0.1-20261222-152819
+2026-12-22 15:29:09 | INFO    | step 10/20000 | loss 10.8445 | lr 6.00e-06 | grad norm 2.209 | 823 tok/s | mem 2.97 GB
+2026-12-22 15:29:31 | WARNING | interrupted at step 14
+2026-12-22 15:29:32 | INFO    | saved checkpoint /home/humam/kyro/products/kyro-helios/artifacts/checkpoints/helios-solar-0.0.1-20261222-152819/step_00000014
+2026-12-22 15:29:33 | INFO    | done at step 14 | best eval loss inf
