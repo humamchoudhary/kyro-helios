@@ -32,7 +32,7 @@ attention:
     dropout: 0.0
 
 moe:                           # latent mixture of experts
-  num_experts: 96
+  num_experts: 64
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
