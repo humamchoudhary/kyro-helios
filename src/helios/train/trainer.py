@@ -22,7 +22,7 @@ from helios.data.prepare import read_meta
 from helios.data.tokenizer import eos_token_id, model_vocab_size
 from helios.models.config import HeliosConfig
 from helios.models.generate import generate
-from helios.models.model import HybridTransformer
+from helios.models.model import build_model, setup_distributed
 from helios.train.checkpoint import (
     MODEL_CONFIG_FILE,
     CheckpointManager,
@@ -60,6 +60,8 @@ class Trainer:
             raise ValueError("run.device must be cuda: the KDA layers use flash-linear-attention's CUDA kernels")
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available")
+        # One GPU per torchrun process; mesh is None for a single-process run
+        self.device, self.mesh = setup_distributed()
 
         # Resume: the architecture comes from the checkpoint, not the current YAML
         resume_from = resume_from or tc.checkpoint.resume_from
@@ -105,7 +107,8 @@ class Trainer:
         self.eval_data = TokenDataset(processed / "eval", tc.data.seq_len)
 
         # Model, optimizer, scheduler, grad scaler
-        self.model = HybridTransformer(self.vocab_size, model_config).to(self.device)
+        # Built on the GPU and, under torchrun with sharding.shard, split across all GPUs
+        self.model = build_model(self.vocab_size, model_config, self.device, self.mesh)
         self.optimizer = build_optimizer(self.model, tc.optimizer, self.device)
         self.scheduler = build_scheduler(self.optimizer, tc.scheduler, tc.train.max_steps)
         self.scaler = torch.amp.GradScaler("cuda", enabled=tc.run.precision == "fp16")

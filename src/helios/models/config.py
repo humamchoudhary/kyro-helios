@@ -77,6 +77,7 @@ class AttnResConfig:
 @dataclass
 class ShardingConfig:
     shard: bool = False
+    cpu_offload: bool = False
     stage_group: int = 1
 
 

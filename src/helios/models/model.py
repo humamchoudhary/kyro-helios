@@ -21,6 +21,43 @@ from helios.models.blocks import (
 from helios.models.config import HeliosConfig, load_config
 
 
+def setup_distributed():
+    """Pick this process's GPU and, under torchrun with >1 process, start NCCL.
+
+    Returns ``(device, mesh)``. ``mesh`` is None for a plain single-process run.
+    """
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    torch.cuda.set_device(local_rank)
+    device = torch.device("cuda", local_rank)
+
+    if int(os.environ.get("WORLD_SIZE", 1)) > 1:
+        if not dist.is_initialized():
+            dist.init_process_group("nccl", device_id=device)
+        return device, init_device_mesh("cuda", (dist.get_world_size(),))
+    return device, None
+
+
+def shard_model(model, mesh, cpu_offload=False):
+    """Split the model's parameters across every GPU in ``mesh`` (FSDP2)."""
+    kwargs = {"mesh": mesh}
+    if cpu_offload:
+        kwargs["offload_policy"] = CPUOffloadPolicy(pin_memory=True)
+
+    # One FSDP unit per stage group; the root unit holds embedding, out_mixer, norm, lm_head
+    for group in model.stages:
+        fully_shard(group, **kwargs)
+    fully_shard(model, **kwargs)
+    return model
+
+
+def build_model(vocab_size, config: HeliosConfig, device, mesh=None):
+    """Build the model directly on ``device``, then shard it if a mesh is given."""
+    with torch.device(device):
+        model = HybridTransformer(vocab_size=vocab_size, config=config)
+    if mesh is not None and config.sharding.shard:
+        shard_model(model, mesh, config.sharding.cpu_offload)
+    return model
+
 
 class Stage(nn.Module):
     """N x (HybridAttention + MoE) then 1 x (Gated MLA + MoE).
@@ -101,11 +138,8 @@ class HybridTransformer(nn.Module):
         super().__init__()
 
         # All hyperparameters come from configs/model/config.yaml unless a config is passed
-        print(config)
         self.config = config if config is not None else load_config()
         dim = self.config.architecture.dim
-
-        offload = CPUOffloadPolicy(pin_memory=False)
 
         # Token embedding
         self.embedding = nn.Embedding(vocab_size, dim)
@@ -137,29 +171,7 @@ class HybridTransformer(nn.Module):
         # Language model head
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
-        if self.config.sharding.shard:
-            # Initialize distributed environment
-            local_rank = int(os.environ["LOCAL_RANK"])
-            torch.cuda.set_device(local_rank)
-
-            dist.init_process_group("nccl")
-
-            mesh = init_device_mesh("cuda", (dist.get_world_size(),))
-
-            # Shard each top-level component.
-            fully_shard(self.embedding, mesh=mesh, offload_policy=offload)
-
-            for stage in self.stages:
-                fully_shard(stage, mesh=mesh, offload_policy=offload)
-
-            fully_shard(self.out_mixer, mesh=mesh, offload_policy=offload)
-
-            fully_shard(self.norm, mesh=mesh, offload_policy=offload)
-
-            fully_shard(self.lm_head, mesh=mesh, offload_policy=offload)
-
-            # Shard any remaining parameters.
-            fully_shard(self, mesh=mesh, offload_policy=offload)
+        # Sharding across GPUs is done after construction: see build_model / shard_model
 
     def forward(self, input_ids):
         # [B, T, dim] -> [B, T, vocab_size]
@@ -216,30 +228,38 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    # Plain `python model.py` -> one GPU; `torchrun --nproc-per-node=N model.py` -> sharded over N GPUs
+    device, mesh = setup_distributed()
+    is_main = not dist.is_initialized() or dist.get_rank() == 0
+
     config = load_config(args.config)
     tokenizer = load_tokenizer(config.tokenizer)
     vocab_size = model_vocab_size(tokenizer, config.tokenizer)
-    print(
-        f"Model: {config.model.full_name} | tokenizer {config.tokenizer.name} | vocab {vocab_size}"
-    )
+    if is_main:
+        print(
+            f"Model: {config.model.full_name} | tokenizer {config.tokenizer.name} | vocab {vocab_size}"
+        )
 
-    device = "cuda"
-
-    model = HybridTransformer(vocab_size=vocab_size, config=config).to(device)
+    model = build_model(vocab_size, config, device, mesh)
 
     tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
 
-    # with torch.autocast(device, dtype=torch.bfloat16):
+    # with torch.autocast(device.type, dtype=torch.bfloat16):
     logits = model(tokens)
 
-    summary(
-        model,
-        input_data=tokens,
-        depth=4,
-        col_names=["input_size", "output_size", "num_params", "trainable"],
-        verbose=1,
-    )
+    if is_main:
+        summary(
+            model,
+            input_data=tokens,
+            depth=4,
+            col_names=["input_size", "output_size", "num_params", "trainable"],
+            verbose=1,
+        )
+        print(logits.shape)
+        # [2, 128, vocab_size]
+    else:
+        # FSDP collectives: every rank must run the same forward passes as rank 0's summary
+        model(tokens)
 
-    print(logits.shape)
-    # model_size(model)
-    # [2, 128, vocab_size]
+    if dist.is_initialized():
+        dist.destroy_process_group()

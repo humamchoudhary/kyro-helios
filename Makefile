@@ -24,11 +24,20 @@ install-infer: $(VENV)
 prepare-data: $(VENV)
 	$(VENV)/bin/python scripts/prepare_data.py $(ARGS)
 
+# Number of GPUs to use. The model is sharded across them when sharding.shard is true.
+NGPU ?= 2
+
 # make train                     (resume: make train ARGS="--resume artifacts/checkpoints/<run>")
+# make train NGPU=1              (single GPU)
 train: $(VENV) install
 	clear
-	# $(VENV)/bin/python scripts/train.py $(ARGS)
-	$(VENV)/bin/torchrun --standalone --nnodes=1 --nproc-per-node=2 scripts/train.py $(ARGS)
+	$(VENV)/bin/torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) scripts/train.py $(ARGS)
+
+# Build the model on the GPU(s), run one forward pass and print a summary
+# make model                     (sharded across NGPU GPUs)
+# make model NGPU=1              (single GPU)
+model: $(VENV)
+	$(VENV)/bin/torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) src/helios/models/model.py $(ARGS)
 
 # make infer ARGS='"The history of science" --max-new-tokens 80'
 infer: $(VENV)

@@ -42,5 +42,6 @@ attn_res:                      # full Attention Residuals (softmax over depth)
 
 
 sharding:
-  shard: false
+  shard: true          # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
+  cpu_offload: false   # keep shards in CPU RAM instead of GPU memory (slower, saves VRAM)
   stage_group: 5
