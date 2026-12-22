@@ -228,16 +228,16 @@ if __name__ == "__main__":
 
     tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
 
-    with torch.autocast(device, dtype=torch.bfloat16):
-        logits = model(tokens)
+    # with torch.autocast(device, dtype=torch.bfloat16):
+    logits = model(tokens)
 
-        summary(
-            model,
-            input_data=tokens,
-            depth=4,
-            col_names=["input_size", "output_size", "num_params", "trainable"],
-            verbose=1,
-        )
+    summary(
+        model,
+        input_data=tokens,
+        depth=4,
+        col_names=["input_size", "output_size", "num_params", "trainable"],
+        verbose=1,
+    )
 
     print(logits.shape)
     # model_size(model)
