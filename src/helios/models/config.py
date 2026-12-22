@@ -74,6 +74,9 @@ class MoEConfig:
 class AttnResConfig:
     checkpoint: bool = True
 
+@dataclass
+class ShardingConfig:
+    shard: bool = False
 
 @dataclass
 class HeliosConfig:
@@ -83,6 +86,7 @@ class HeliosConfig:
     attention: AttentionConfig = field(default_factory=AttentionConfig)
     moe: MoEConfig = field(default_factory=MoEConfig)
     attn_res: AttnResConfig = field(default_factory=AttnResConfig)
+    sharding: ShardingConfig = field(default_factory=ShardingConfig)
 
     def __post_init__(self):
         dim = self.architecture.dim

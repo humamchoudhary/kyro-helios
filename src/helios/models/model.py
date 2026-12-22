@@ -1,5 +1,13 @@
+import os
+
 import torch
+import torch.distributed as dist
 import torch.nn as nn
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.fsdp import (
+    CPUOffloadPolicy,
+    fully_shard,
+)
 
 from helios.models.blocks import (
     DepthMixer,
@@ -11,6 +19,13 @@ from helios.models.blocks import (
 )
 from helios.models.config import HeliosConfig, load_config
 
+# Initialize distributed environment
+local_rank = int(os.environ["LOCAL_RANK"])
+torch.cuda.set_device(local_rank)
+
+dist.init_process_group("nccl")
+
+mesh = init_device_mesh("cuda", (dist.get_world_size(),))
 
 
 class Stage(nn.Module):
@@ -62,7 +77,10 @@ class Stage(nn.Module):
         layers.append(moe())
 
         self.sublayers = nn.ModuleList(
-            [ResSublayer(dim, fn, use_checkpoint=config.attn_res.checkpoint) for fn in layers]
+            [
+                ResSublayer(dim, fn, use_checkpoint=config.attn_res.checkpoint)
+                for fn in layers
+            ]
         )
 
     def forward(self, outs, keys):
@@ -78,8 +96,11 @@ class HybridTransformer(nn.Module):
         super().__init__()
 
         # All hyperparameters come from configs/model/config.yaml unless a config is passed
+        print(config)
         self.config = config if config is not None else load_config()
         dim = self.config.architecture.dim
+
+        offload = CPUOffloadPolicy(pin_memory=True)
 
         # Token embedding
         self.embedding = nn.Embedding(vocab_size, dim)
@@ -98,7 +119,21 @@ class HybridTransformer(nn.Module):
         # Language model head
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
+        if self.config.sharding.shard:
+            # Shard each top-level component.
+            fully_shard(self.embedding, mesh=mesh, offload_policy=offload)
 
+            for stage in self.stages:
+                fully_shard(stage, mesh=mesh, offload_policy=offload)
+
+            fully_shard(self.out_mixer, mesh=mesh, offload_policy=offload)
+
+            fully_shard(self.norm, mesh=mesh, offload_policy=offload)
+
+            fully_shard(self.lm_head, mesh=mesh, offload_policy=offload)
+
+            # Shard any remaining parameters.
+            fully_shard(self, mesh=mesh, offload_policy=offload)
 
     def forward(self, input_ids):
         # [B, T, dim] -> [B, T, vocab_size]
@@ -124,6 +159,21 @@ class HybridTransformer(nn.Module):
         return self.norm(x)
 
 
+def model_size(model):
+    total_params = 0
+
+    for param in model.parameters():
+        total_params += param.numel()
+
+    total_bytes = sum(
+        param.numel() * param.element_size()
+        for param in model.parameters()
+    )
+
+    print(f"Parameters: {total_params:,}")
+    print(f"Parameter memory: {total_bytes / 1024**3:.3f} GB")
+    print(f"Parameter memory: {total_bytes / 1024**2:.2f} MB")
+
 # Example (CUDA only: KDA runs on flash-linear-attention's Triton kernels)
 if __name__ == "__main__":
     import argparse
@@ -133,30 +183,37 @@ if __name__ == "__main__":
     from helios.data.tokenizer import load_tokenizer, model_vocab_size
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default=None, help="model config YAML (default: configs/model/config.yaml)")
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="model config YAML (default: configs/model/config.yaml)",
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
     tokenizer = load_tokenizer(config.tokenizer)
     vocab_size = model_vocab_size(tokenizer, config.tokenizer)
-    print(f"Model: {config.model.full_name} | tokenizer {config.tokenizer.name} | vocab {vocab_size}")
+    print(
+        f"Model: {config.model.full_name} | tokenizer {config.tokenizer.name} | vocab {vocab_size}"
+    )
 
     device = "cuda"
 
-    model = HybridTransformer(vocab_size=vocab_size, config=config).to(device)
+    model = HybridTransformer(vocab_size=vocab_size, config=config)
 
-    tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
-
-    with torch.autocast(device, dtype=torch.bfloat16):
-        logits = model(tokens)
-
-        summary(
-            model,
-            input_data=tokens,
-            depth=4,
-            col_names=["input_size", "output_size", "num_params", "trainable"],
-            verbose=1,
-        )
-
-    print(logits.shape)
+    # tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
+    #
+    # with torch.autocast(device, dtype=torch.bfloat16):
+    #     logits = model(tokens)
+    #
+    #     summary(
+    #         model,
+    #         input_data=tokens,
+    #         depth=4,
+    #         col_names=["input_size", "output_size", "num_params", "trainable"],
+    #         verbose=1,
+    #     )
+    #
+    # print(logits.shape)
+    model_size(model)
     # [2, 128, vocab_size]
