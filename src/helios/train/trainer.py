@@ -183,7 +183,7 @@ class Trainer:
         return torch.autocast(self.device.type, dtype=self.autocast_dtype)
 
     def _to_device(self, *tensors):
-        return [t.pin_memory().to(self.device, non_blocking=True) for t in tensors]
+        return [t.to(self.device) for t in tensors]
 
     def _loss(self, inputs, targets):
         with self.autocast():
@@ -232,9 +232,13 @@ class Trainer:
                 self.step += 1
                 self.tokens_seen += tc.tokens_per_step
                 window_tokens += tc.tokens_per_step
-                self.display.update_step(self.step, loss, lr, grad_norm, step_time, self.tokens_seen)
-
                 if self.step % tc.train.log_every == 0 or self.step == max_steps:
+                    # Only sync GPU -> CPU on log steps
+                    loss = (loss.full_tensor() if hasattr(loss, "full_tensor") else loss).item()
+                    grad_norm = (grad_norm.full_tensor() if hasattr(grad_norm, "full_tensor") else grad_norm).item()
+                    if not math.isfinite(loss):
+                        raise FloatingPointError(f"loss is {loss} at step {self.step}")
+                    self.display.update_step(self.step, loss, lr, grad_norm, step_time, self.tokens_seen)
                     torch.cuda.synchronize(self.device)
                     elapsed = time.perf_counter() - window_start
                     tokens_per_sec = window_tokens / elapsed
@@ -310,11 +314,8 @@ class Trainer:
         self.optimizer.zero_grad(set_to_none=True)
         self.scheduler.step()
 
-        loss_value = (total_loss / accum).item()
-        if not math.isfinite(loss_value):
-            raise FloatingPointError(f"loss is {loss_value} at step {self.step + 1}")
-
-        return loss_value, grad_norm.item(), lr
+        # Returned as GPU tensors; the train loop calls .item() only on log steps
+        return total_loss / accum, grad_norm, lr
 
     # Evaluation
 

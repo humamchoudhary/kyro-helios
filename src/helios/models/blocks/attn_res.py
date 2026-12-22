@@ -31,8 +31,9 @@ def _mix(query, n, *tensors):
     # Mix in the embedding's dtype so the residual path keeps full precision.
     dtype = outs[0].dtype
 
-    V = torch.stack([v.to(dtype) for v in outs])  # [N, B, T, D]
-    K = torch.stack([k.to(dtype) for k in keys])  # [N, B, T, D]
+    # Already in the embedding's dtype: ResSublayer casts each output once on append
+    V = torch.stack(outs)  # [N, B, T, D]
+    K = torch.stack(keys)  # [N, B, T, D]
 
     logits = torch.einsum("d,nbtd->nbt", query.to(dtype), K)
     weights = logits.float().softmax(dim=0).to(dtype)
@@ -91,6 +92,8 @@ class ResSublayer(nn.Module):
 
         y = self.fn(self.norm(h))
 
+        # Cast once here so the depth mix never re-casts earlier outputs
+        y = y.to(outs[0].dtype)
         outs.append(y)
         keys.append(rms_unit(y))
 

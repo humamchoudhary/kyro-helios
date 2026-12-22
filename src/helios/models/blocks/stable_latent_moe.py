@@ -66,27 +66,29 @@ class StableLatentMoE(nn.Module):
 
         weights = weights / weights.sum(dim=-1, keepdim=True)
 
-        # Calculate expert outputs
-        output = torch.zeros_like(z)
+        # Calculate expert outputs. Sort the (token, slot) pairs by expert once, so the
+        # loop below needs a single GPU->CPU sync per layer instead of one per expert.
+        z_flat = z.reshape(B * T, -1)
+        output = torch.zeros_like(z_flat)
 
-        for i, expert in enumerate(self.experts):
-            # Find tokens assigned to this expert
-            token_indices = (indices == i).nonzero(as_tuple=True)
+        flat_experts = indices.reshape(-1)  # [B*T*top_k]
+        flat_weights = weights.reshape(-1)
+        order = flat_experts.argsort()
+        counts = torch.bincount(flat_experts, minlength=self.num_experts).tolist()
 
-            if token_indices[0].numel() == 0:
+        for expert, slots in zip(self.experts, order.split(counts)):
+            if slots.numel() == 0:
                 continue
 
-            b, t, k = token_indices
+            tokens = slots // self.top_k
+            expert_out = expert(z_flat[tokens])
 
-            selected = z[b, t]
-            expert_out = expert(selected)
-
-            routing_weights = weights[b, t, k]
-
-            output[b, t] += routing_weights.unsqueeze(-1) * expert_out
+            output.index_add_(
+                0, tokens, (flat_weights[slots].unsqueeze(-1) * expert_out).to(output.dtype)
+            )
 
         # Normalize before expansion
-        output = self.norm(output)
+        output = self.norm(output.view(B, T, -1))
 
         # Expand
         return self.up_proj(output)
