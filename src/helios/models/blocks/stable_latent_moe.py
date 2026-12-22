@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -27,11 +29,12 @@ class LatentExpert(nn.Module):
 
 
 class StableLatentMoE(nn.Module):
-    def __init__(self, dim=256, latent_dim=128, hidden_dim=256, num_experts=8, top_k=2):
+    def __init__(self, dim=256, latent_dim=128, hidden_dim=256, num_experts=8, top_k=2, capacity_factor=1.5):
         super().__init__()
 
         self.num_experts = num_experts
         self.top_k = top_k
+        self.capacity_factor = capacity_factor
 
         # Latent compression
         self.down_proj = nn.Linear(dim, latent_dim)
@@ -39,10 +42,21 @@ class StableLatentMoE(nn.Module):
         # Router
         self.router = nn.Linear(latent_dim, num_experts, bias=False)
 
-        # Experts operate in latent space
-        self.experts = nn.ModuleList(
-            [LatentExpert(latent_dim, hidden_dim) for _ in range(num_experts)]
-        )
+        # Experts operate in latent space. All experts' SwiGLU weights are stacked
+        # [E, in, out] so they run as one batched matmul instead of a Python loop.
+        def weight(n_in, n_out):
+            bound = 1 / math.sqrt(n_in)  # same init as nn.Linear
+            return nn.Parameter(torch.empty(num_experts, n_in, n_out).uniform_(-bound, bound))
+
+        def bias(n_in, n_out):
+            bound = 1 / math.sqrt(n_in)
+            p = nn.Parameter(torch.empty(num_experts, n_out).uniform_(-bound, bound))
+            p._no_weight_decay = True  # 2-D, but still a bias
+            return p
+
+        self.w_gate, self.b_gate = weight(latent_dim, hidden_dim), bias(latent_dim, hidden_dim)
+        self.w_up, self.b_up = weight(latent_dim, hidden_dim), bias(latent_dim, hidden_dim)
+        self.w_down, self.b_down = weight(hidden_dim, latent_dim), bias(hidden_dim, latent_dim)
 
         # Stabilize aggregated expert output
         self.norm = RMSNorm(latent_dim)
@@ -66,26 +80,34 @@ class StableLatentMoE(nn.Module):
 
         weights = weights / weights.sum(dim=-1, keepdim=True)
 
-        # Calculate expert outputs. Sort the (token, slot) pairs by expert once, so the
-        # loop below needs a single GPU->CPU sync per layer instead of one per expert.
+        # Calculate expert outputs: dispatch every (token, k) slot into a fixed-size
+        # [E, capacity, latent] buffer, run all experts with batched matmuls, gather back.
+        # No GPU->CPU syncs. Slots past an expert's capacity are dropped (output 0 for
+        # that slot; the token still flows through the residual path).
+        E, K = self.num_experts, self.top_k
         z_flat = z.reshape(B * T, -1)
-        output = torch.zeros_like(z_flat)
+        L = z_flat.size(-1)
+        S = B * T * K
+        capacity = max(1, math.ceil(self.capacity_factor * S / E))
 
-        flat_experts = indices.reshape(-1)  # [B*T*top_k]
-        flat_weights = weights.reshape(-1)
-        order = flat_experts.argsort()
-        counts = torch.bincount(flat_experts, minlength=self.num_experts).tolist()
+        flat_experts = indices.reshape(-1)  # [S]
+        one_hot = F.one_hot(flat_experts, E)  # [S, E]
+        position = (one_hot.cumsum(0) * one_hot).sum(-1) - 1  # slot's position within its expert
+        keep = position < capacity
 
-        for expert, slots in zip(self.experts, order.split(counts)):
-            if slots.numel() == 0:
-                continue
+        # Dropped slots all write to one extra dummy row, which is discarded
+        dest = torch.where(keep, flat_experts * capacity + position, E * capacity)
+        src = z_flat.repeat_interleave(K, dim=0)  # slot s belongs to token s // K
+        buffer = z_flat.new_zeros(E * capacity + 1, L).index_copy(0, dest, src)
+        h = buffer[:-1].view(E, capacity, L)
 
-            tokens = slots // self.top_k
-            expert_out = expert(z_flat[tokens])
+        gate = torch.baddbmm(self.b_gate.unsqueeze(1), h, self.w_gate)
+        up = torch.baddbmm(self.b_up.unsqueeze(1), h, self.w_up)
+        expert_out = torch.baddbmm(self.b_down.unsqueeze(1), F.silu(gate) * up, self.w_down)
 
-            output.index_add_(
-                0, tokens, (flat_weights[slots].unsqueeze(-1) * expert_out).to(output.dtype)
-            )
+        slot_out = expert_out.reshape(E * capacity, L)[dest.clamp(max=E * capacity - 1)]
+        slot_weights = (weights.reshape(-1) * keep).unsqueeze(-1)
+        output = (slot_out * slot_weights).view(B * T, K, L).sum(1)
 
         # Normalize before expansion
         output = self.norm(output.view(B, T, -1))
