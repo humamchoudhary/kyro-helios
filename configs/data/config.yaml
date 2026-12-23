@@ -17,7 +17,7 @@ local:                         # local files
   text_field: text             # field read from each .jsonl line
 
 output_dir: data/processed
-max_documents: 50000           # cap on documents read (null = whole source); ~50M tokens for fineweb-edu
+max_documents: 2000000           # cap on documents read (null = whole source); ~50M tokens for fineweb-edu
 min_characters: 32             # skip documents shorter than this
 eval_fraction: 0.005           # share of documents held out for eval (every 1/eval_fraction-th document)
 tokenize_batch_size: 1000

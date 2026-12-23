@@ -58,11 +58,18 @@ class StableLatentMoE(nn.Module):
         self.w_up, self.b_up = weight(latent_dim, hidden_dim), bias(latent_dim, hidden_dim)
         self.w_down, self.b_down = weight(hidden_dim, latent_dim), bias(hidden_dim, latent_dim)
 
+        # Always-on shared expert: absorbs common computation so routed experts
+        # can specialize instead of re-learning the average token
+        self.shared = LatentExpert(latent_dim, hidden_dim)
+
         # Stabilize aggregated expert output
         self.norm = RMSNorm(latent_dim)
 
         # Expand back to model dimension
         self.up_proj = nn.Linear(latent_dim, dim)
+
+        # Load-balancing loss from the last forward (None before the first call)
+        self.last_aux = None
 
     def forward(self, x):
 
@@ -92,6 +99,14 @@ class StableLatentMoE(nn.Module):
 
         flat_experts = indices.reshape(-1)  # [S]
         one_hot = F.one_hot(flat_experts, E)  # [S, E]
+
+        # Switch-style load-balancing loss: E * sum(f_i * p_i). Equals ~E when
+        # slots are spread evenly over experts and grows as the router collapses.
+        # Computed in fp32; picked up by HybridTransformer.hidden_states.
+        f = one_hot.float().mean(0)          # fraction of slots per expert [E]
+        p = probs.float().mean(dim=(0, 1))   # mean router prob per expert  [E]
+        self.last_aux = E * (f * p).sum()
+
         position = (one_hot.cumsum(0) * one_hot).sum(-1) - 1  # slot's position within its expert
         keep = position < capacity
 
@@ -107,10 +122,10 @@ class StableLatentMoE(nn.Module):
 
         slot_out = expert_out.reshape(E * capacity, L)[dest.clamp(max=E * capacity - 1)]
         slot_weights = (weights.reshape(-1) * keep).unsqueeze(-1)
-        output = (slot_out * slot_weights).view(B * T, K, L).sum(1)
+        output = (slot_out * slot_weights).view(B * T, K, L).sum(1).view(B, T, -1)
 
-        # Normalize before expansion
-        output = self.norm(output.view(B, T, -1))
+        # Add the shared expert's output, then normalize before expansion
+        output = self.norm(output + self.shared(z))
 
         # Expand
         return self.up_proj(output)

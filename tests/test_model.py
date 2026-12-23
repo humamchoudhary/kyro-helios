@@ -56,7 +56,8 @@ def test_forward_backward_finite():
             assert torch.isfinite(p.grad).all(), name
 
     # Mixer queries start at zero but must receive gradient
-    q = model.stages[0].sublayers[1].mixer.query
+    # (stages holds StageGroups; each StageGroup holds Stages, each with sublayers)
+    q = model.stages[0].stages[0].sublayers[1].mixer.query
     assert q.grad is not None and q.grad.abs().sum() > 0
 
 

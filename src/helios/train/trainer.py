@@ -188,7 +188,14 @@ class Trainer:
     def _loss(self, inputs, targets):
         with self.autocast():
             logits = self.forward_model(inputs)
-        return F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.reshape(-1))
+        loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.reshape(-1))
+
+        # MoE load-balancing term; aux_loss is only set on grad-enabled forwards,
+        # so eval loss stays pure cross-entropy.
+        aux = self.model.aux_loss
+        if aux is not None:
+            loss = loss + self.model_config.moe.aux_weight * aux.float()
+        return loss
 
     # Training
 

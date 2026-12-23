@@ -103,6 +103,8 @@ class Stage(nn.Module):
                 head_dim=dim // attn.num_heads,
                 kv_latent_dim=attn.mla.kv_latent_dim,
                 dropout=attn.mla.dropout,
+                rope=attn.mla.rope,
+                rope_base=attn.mla.rope_base,
             )
         )
         layers.append(moe())
@@ -171,6 +173,10 @@ class HybridTransformer(nn.Module):
         # Language model head
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
+        # MoE load-balancing loss, summed over all MoE layers during a training
+        # forward (grad-enabled); None otherwise. Added to CE by the trainer.
+        self.aux_loss = None
+
         # Sharding across GPUs is done after construction: see build_model / shard_model
 
     def forward(self, input_ids):
@@ -191,6 +197,12 @@ class HybridTransformer(nn.Module):
         # Pass through all stages
         for stage in self.stages:
             outs, keys = stage(outs, keys)
+
+        # Sum every MoE layer's load-balancing loss (training forwards only)
+        if torch.is_grad_enabled():
+            self.aux_loss = sum(
+                m.last_aux for m in self.modules() if isinstance(m, StableLatentMoE)
+            )
 
         x = self.out_mixer(outs, keys)
 

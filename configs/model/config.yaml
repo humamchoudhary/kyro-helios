@@ -15,7 +15,7 @@ tokenizer:
 
 architecture:
   dim: 512                     # residual stream width
-  n_stages: 10                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
+  n_stages: 8                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
 
 attention:
@@ -27,15 +27,18 @@ attention:
   sliding_window:
     window_size: 128           # tokens each position can attend back to
 
-  mla:                         # gated multi-head latent attention (global, no positional encoding)
+  mla:                         # gated multi-head latent attention (global layer)
     kv_latent_dim: 64          # shared compressed K/V width
     dropout: 0.0
+    rope: true                 # rotary position embedding on q/k (model has no other positional signal)
+    rope_base: 10000.0
 
 moe:                           # latent mixture of experts
-  num_experts: 10
+  num_experts: 4
   top_k: 2
   latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
+  aux_weight: 0.01             # load-balancing loss weight (train only; 0 disables)
 
 attn_res:                      # full Attention Residuals (softmax over depth)
   checkpoint: true             # recompute the depth mix in backward (keeps memory at O(L) instead of O(L^2))

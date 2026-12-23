@@ -52,6 +52,8 @@ class SlidingWindowConfig:
 class MLAConfig:
     kv_latent_dim: int = 64
     dropout: float = 0.0
+    rope: bool = True           # rotary position signal on the global layer
+    rope_base: float = 10000.0
 
 
 @dataclass
@@ -68,6 +70,7 @@ class MoEConfig:
     top_k: int = 4
     latent_dim: int = 256
     expert_hidden_dim: int = 256
+    aux_weight: float = 0.01  # load-balancing loss weight (0 disables it)
 
 
 @dataclass
