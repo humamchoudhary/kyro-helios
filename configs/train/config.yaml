@@ -10,12 +10,12 @@ run:
 
 data:
   processed_dir: data/processed   # output of scripts/prepare_data.py
-  seq_len: 1024
+  seq_len: 512
 
 train:
-  max_steps: 100000             # optimizer steps
-  batch_size: 32                # micro-batch size (sequences per forward pass)
-  grad_accum_steps: 2          # tokens per step = batch_size * grad_accum_steps * seq_len
+  max_steps: 30000             # optimizer steps
+  batch_size: 4                # micro-batch size (sequences per forward pass)
+  grad_accum_steps: 16          # tokens per step = batch_size * grad_accum_steps * seq_len
   grad_clip: 1.0               # max gradient norm (0 = off)
   log_every: 10                # steps between train log lines
   early_stopping_patience: 5   # evals without eval-loss improvement before stopping (0 = off)
@@ -24,7 +24,7 @@ train:
 eval:
   every: 500                   # steps between evals
   batches: 50                  # fixed eval batches per eval
-  batch_size: 32
+  batch_size: 4
   sample_prompts:              # text generated at every eval (saved to samples.jsonl)
     - "The history of science"
   sample_max_new_tokens: 48
@@ -48,7 +48,7 @@ checkpoint:
   enabled: true
   dir: artifacts/checkpoints   # checkpoints/<run name>/step_XXXXXXXX/
   save_every: 1000             # steps between checkpoints
-  keep_last: 3                 # older step checkpoints are deleted
+  keep_last: 5                 # older step checkpoints are deleted
   save_best: true              # also keep checkpoints/<run name>/best/ (lowest eval loss)
   # resume_from: artifacts/checkpoints/helios-solar-0.0.1-20261222-160429/step_00000282
   resume_from: null            # checkpoint folder, a file inside it, or a run folder (picks its latest)
