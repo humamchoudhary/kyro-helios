@@ -6,7 +6,7 @@ model:
   name: helios
   variant: solar
   version: 0.0.1
-  description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and full Attention Residuals
+  description: Hybrid KDA / sliding-window / gated-MLA transformer with latent MoE and Block Attention Residuals
 
 tokenizer:
   name: HuggingFaceTB/SmolLM2-135M          # Hugging Face tokenizer id (transformers.AutoTokenizer)
@@ -14,37 +14,44 @@ tokenizer:
   pad_vocab_to_multiple_of: 128  # embedding/LM head size is rounded up for faster matmuls
 
 architecture:
-  dim: 512                     # residual stream width
+  dim: 768                     # residual stream width (keep it a multiple of 128)
   n_stages: 8                  # each stage = hybrid layers + 1 global MLA layer, every layer followed by MoE
   hybrid_layers_per_stage: 3   # KDA ‖ sliding-window layers before the global MLA layer (3 -> 3:1 ratio)
+  tie_embeddings: true         # LM head reuses the token embedding matrix (saves vocab x dim params)
 
 attention:
-  num_heads: 8                 # shared by KDA, sliding window and MLA; head_dim = dim / num_heads
+  num_heads: 6                 # shared by KDA, sliding window and MLA; head_dim = dim / num_heads = 128 (keep 64 or 128)
 
   kda:                         # Kimi Delta Attention (flash-linear-attention kernels, CUDA only)
     mode: chunk                # chunk | fused_recurrent (training always uses chunk)
+    safe_gate: true            # clamp the decay gate to [lower_bound, 0) so fla can use its faster tensor-core path
+    lower_bound: -5.0          # minimum per-step log-decay (exp(-5) ~ 0.0067); only used with safe_gate
 
   sliding_window:
     window_size: 128           # tokens each position can attend back to
+    rope_base: 10000.0         # rotary position embedding on the local branch
 
   mla:                         # gated multi-head latent attention (global layer)
-    kv_latent_dim: 64          # shared compressed K/V width
+    kv_latent_dim: 256         # shared compressed K/V width
     dropout: 0.0
-    rope: true                 # rotary position embedding on q/k (model has no other positional signal)
+    rope: true                 # rotary position embedding on q/k
     rope_base: 10000.0
 
 moe:                           # latent mixture of experts
-  num_experts: 4
+  num_experts: 16
   top_k: 2
-  latent_dim: 256              # tokens are compressed dim -> latent_dim before routing
-  expert_hidden_dim: 256       # SwiGLU hidden width inside each expert
-  aux_weight: 0.01             # load-balancing loss weight (train only; 0 disables)
+  latent_dim: 512              # tokens are compressed dim -> latent_dim before routing
+  expert_hidden_dim: 512       # SwiGLU hidden width inside each expert
+  capacity_factor: 2.0         # training: slots per expert = capacity_factor x average load (eval / inference never drops)
+  aux_weight: 0.01             # load-balancing loss weight per MoE layer (train only; 0 disables)
 
-attn_res:                      # full Attention Residuals (softmax over depth)
-  checkpoint: true             # recompute the depth mix in backward (keeps memory at O(L) instead of O(L^2))
+attn_res:                      # Block Attention Residuals: softmax over depth, one source per finished stage
+  checkpoint: true             # recompute the depth mix in backward
+  checkpoint_sublayers: false  # also recompute every attention / MoE sublayer in backward (much less activation memory, ~30% slower)
 
 
 sharding:
-  shard: false          # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
-  cpu_offload: false   # keep shards in CPU RAM instead of GPU memory (slower, saves VRAM)
-  stage_group: 1
+  shard: false                 # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
+  cpu_offload: false            # 1 GPU: AdamW state + fp32 master weights live in CPU RAM (~12 bytes/param).
+                               # >1 GPU with shard: FSDP2 keeps params, grads and optimizer state in CPU RAM.
+  stage_group: 2

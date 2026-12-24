@@ -24,7 +24,93 @@ def param_groups(model, weight_decay):
     ]
 
 
-def build_optimizer(model, cfg, device):
+class CPUOffloadAdamW:
+    """AdamW whose fp32 master weights and moment buffers live in pinned CPU RAM.
+
+    The GPU keeps only the weights and their gradients (8 bytes/param) for
+    forward/backward. CPU RAM holds a master copy, Adam's m and v, and a grad
+    landing buffer (16 bytes/param). Each step: copy grads GPU -> CPU, run AdamW
+    on the CPU (fused C++ kernel), copy the updated weights back CPU -> GPU.
+
+    Gradient clipping still runs on the GPU grads before ``step``. Grad
+    accumulation works unchanged (grads only move once per optimizer step).
+    The wrapped ``inner`` optimizer is a real torch AdamW, so LR schedulers and
+    state_dict / load_state_dict work on it directly.
+    """
+
+    def __init__(self, model, cfg):
+        self.pairs = []  # (gpu_param, cpu_master, pinned grad buffer)
+        cpu_groups = []
+        for group in param_groups(model, cfg.weight_decay):
+            cpu_params = []
+            for p in group["params"]:
+                master = torch.empty(p.shape, dtype=torch.float32, device="cpu", pin_memory=True)
+                master.copy_(p.detach())
+                master.requires_grad_(True)
+                grad_buf = torch.zeros(p.shape, dtype=torch.float32, device="cpu", pin_memory=True)
+                self.pairs.append((p, master, grad_buf))
+                cpu_params.append(master)
+            cpu_groups.append({"params": cpu_params, "weight_decay": group["weight_decay"]})
+
+        self.inner = torch.optim.AdamW(
+            cpu_groups,
+            lr=cfg.learning_rate,
+            betas=tuple(cfg.betas),
+            eps=cfg.eps,
+            fused=cfg.fused,  # fused AdamW has a CPU kernel; much faster than the per-tensor loop
+        )
+
+    @property
+    def param_groups(self):
+        return self.inner.param_groups
+
+    @torch.no_grad()
+    def step(self):
+        # Grads -> pinned CPU buffers (async), then wait once for all copies.
+        # Params without a grad are skipped by AdamW, same as on the GPU.
+        for p, master, grad_buf in self.pairs:
+            if p.grad is None:
+                master.grad = None
+            else:
+                grad_buf.copy_(p.grad, non_blocking=True)
+                master.grad = grad_buf
+        torch.cuda.synchronize()
+
+        self.inner.step()
+
+        # Updated weights -> GPU. Queued on the current stream, so the next
+        # forward waits for them; the CPU only touches the masters again after
+        # the next step's synchronize.
+        for p, master, _ in self.pairs:
+            p.copy_(master, non_blocking=True)
+
+    def zero_grad(self, set_to_none=True):
+        for p, _, _ in self.pairs:
+            if set_to_none:
+                p.grad = None
+            elif p.grad is not None:
+                p.grad.zero_()
+
+    def state_dict(self):
+        return self.inner.state_dict()
+
+    @torch.no_grad()
+    def load_state_dict(self, state_dict):
+        self.inner.load_state_dict(state_dict)
+        # The trainer loads checkpoint weights into the GPU model before the
+        # optimizer state; refresh the masters so they match those weights.
+        for p, master, _ in self.pairs:
+            master.copy_(p.detach())
+
+
+def build_optimizer(model, cfg, device, cpu_offload=False):
+    if cpu_offload:
+        if cfg.name != "adamw":
+            raise ValueError("CPU offload supports optimizer.name 'adamw' only (bitsandbytes 8-bit state is GPU-only)")
+        if torch.device(device).type != "cuda":
+            raise ValueError("CPU offload needs a CUDA model")
+        return CPUOffloadAdamW(model, cfg)
+
     if cfg.name == "adamw8bit":
         # 8-bit optimizer state: ~2 bytes per parameter instead of 8.
         # bitsandbytes keeps tensors under 4096 elements (norms, biases) in 32-bit state.
@@ -66,4 +152,6 @@ def lr_multiplier(step, cfg, max_steps):
 
 
 def build_scheduler(optimizer, cfg, max_steps):
+    # CPUOffloadAdamW wraps a real torch optimizer; the scheduler drives that one
+    optimizer = getattr(optimizer, "inner", optimizer)
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: lr_multiplier(step, cfg, max_steps))

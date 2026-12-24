@@ -1,16 +1,21 @@
-"""Full Attention Residuals (AttnRes, Kimi Team 2026, arXiv:2603.15031).
+"""Block Attention Residuals (AttnRes, Kimi Team 2026, arXiv:2603.15031).
 
 Instead of ``x = x + f(norm(x))``, every sublayer picks its input with a softmax
-over depth across all earlier outputs (the embedding plus each sublayer output):
+over depth:
 
     h_l = sum_i softmax_i(w_l . rmsnorm(v_i)) * v_i
 
+Block AttnRes: the sources v_i are not every earlier sublayer output (that costs
+O(L^2) memory traffic) but one summary per finished block (here: per stage, the
+sum of its sublayer outputs), the embedding, and the running sum of the current
+stage so far. So each mix sees at most n_stages + 2 sources, however deep the
+model gets.
+
 The residual state is a pair of lists, ``outs`` (raw v_i) and ``keys``
-(v_i scaled to unit RMS). Each output is normalized once when it is produced,
+(v_i scaled to unit RMS). Each summary is normalized once when it is produced,
 and each mixer's RMSNorm weight is folded into its query, since
 q . (w * n(v)) = (q * w) . n(v). The mix runs under activation checkpointing,
-so backward only keeps ``outs`` and ``keys`` (which stay alive anyway) and not
-a stacked copy per sublayer. Without that, activation memory grows as O(L^2).
+so backward keeps only the sources and not a stacked copy per sublayer.
 """
 
 import torch
@@ -74,27 +79,36 @@ class DepthMixer(nn.Module):
 
 
 class ResSublayer(nn.Module):
-    """Depth mix, then PreNorm, then fn. Appends fn's output to the residual state.
+    """Depth mix, then PreNorm, then fn. Adds fn's output to the stage's running sum.
 
     ``fn`` is any plain ``f(x) -> y`` module (attention or MoE). It never sees
-    the residual state.
+    the residual state. ``checkpoint_fn`` recomputes norm + fn in backward
+    instead of storing their activations.
     """
 
-    def __init__(self, dim, fn, use_checkpoint=True):
+    def __init__(self, dim, fn, use_checkpoint=True, checkpoint_fn=False):
         super().__init__()
 
         self.mixer = DepthMixer(dim, use_checkpoint=use_checkpoint)
         self.norm = nn.RMSNorm(dim)
         self.fn = fn
+        self.checkpoint_fn = checkpoint_fn
 
-    def forward(self, outs, keys):
-        h = self.mixer(outs, keys)
+    def _norm_fn(self, h):
+        return self.fn(self.norm(h))
 
-        y = self.fn(self.norm(h))
+    def forward(self, outs, keys, partial=None):
+        """``outs``/``keys``: finished block summaries. ``partial``: this stage's sum so far (None at stage start)."""
+        if partial is None:
+            h = self.mixer(outs, keys)
+        else:
+            h = self.mixer(outs + [partial], keys + [rms_unit(partial)])
 
-        # Cast once here so the depth mix never re-casts earlier outputs
+        if self.checkpoint_fn and torch.is_grad_enabled():
+            y = checkpoint(self._norm_fn, h, use_reentrant=False)
+        else:
+            y = self._norm_fn(h)
+
+        # Keep the residual path in the embedding's dtype
         y = y.to(outs[0].dtype)
-        outs.append(y)
-        keys.append(rms_unit(y))
-
-        return outs, keys
+        return y if partial is None else partial + y

@@ -10,7 +10,8 @@ import matplotlib
 matplotlib.use("Agg")  # headless: write files, never open windows
 import matplotlib.pyplot as plt  # noqa: E402
 
-TRAIN_FIELDS = ["step", "loss", "lr", "grad_norm", "tokens_seen", "tokens_per_sec", "max_memory_gb"]
+# loss = cross-entropy only; aux_loss = weighted MoE load-balancing term (~aux_weight x MoE layers when balanced)
+TRAIN_FIELDS = ["step", "loss", "aux_loss", "lr", "grad_norm", "tokens_seen", "tokens_per_sec", "max_memory_gb"]
 EVAL_FIELDS = ["step", "loss", "perplexity", "tokens_seen"]
 
 

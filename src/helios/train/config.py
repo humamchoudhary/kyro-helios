@@ -28,6 +28,7 @@ class LoopConfig:
     batch_size: int = 4
     grad_accum_steps: int = 8
     grad_clip: float = 1.0
+    loss_chunk_size: int = 1024  # tokens per LM-head + cross-entropy chunk (0 = whole micro-batch at once)
     log_every: int = 10
     early_stopping_patience: int = 0
     display: str = "rich"

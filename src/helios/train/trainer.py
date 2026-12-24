@@ -32,6 +32,7 @@ from helios.train.checkpoint import (
     step_name,
 )
 from helios.train.display import CONSOLE, TrainingDisplay
+from helios.train.loss import chunked_cross_entropy
 from helios.train.metrics import MetricsTracker
 from helios.train.optim import build_optimizer, build_scheduler
 from helios.utils.config import read_yaml, resolve_path, write_yaml
@@ -109,7 +110,14 @@ class Trainer:
         # Model, optimizer, scheduler, grad scaler
         # Built on the GPU and, under torchrun with sharding.shard, split across all GPUs
         self.model = build_model(self.vocab_size, model_config, self.device, self.mesh)
-        self.optimizer = build_optimizer(self.model, tc.optimizer, self.device)
+
+        # sharding.cpu_offload: with FSDP2 (multi-GPU + shard) build_model already
+        # offloads params, grads and optimizer state; on one GPU offload the optimizer here
+        self.fsdp = self.mesh is not None and model_config.sharding.shard
+        offload = model_config.sharding.cpu_offload and not self.fsdp
+        if offload and tc.run.precision == "fp16":
+            raise ValueError("sharding.cpu_offload on one GPU needs run.precision bf16 or fp32 (no fp16 grad scaler)")
+        self.optimizer = build_optimizer(self.model, tc.optimizer, self.device, cpu_offload=offload)
         self.scheduler = build_scheduler(self.optimizer, tc.scheduler, tc.train.max_steps)
         self.scaler = torch.amp.GradScaler("cuda", enabled=tc.run.precision == "fp16")
         self.autocast_dtype = AUTOCAST_DTYPES[tc.run.precision]
@@ -124,7 +132,11 @@ class Trainer:
         if state is not None:
             self._restore(state)
 
-        self.forward_model = torch.compile(self.model) if tc.run.compile else self.model
+        # Single GPU: run the trunk only; the LM head + loss run in chunks (see _loss)
+        # so the full [tokens, vocab] logits are never stored. FSDP2 gathers params in
+        # the root module's forward hooks, so the sharded path goes through model(...)
+        forward = self.model if self.fsdp else self.model.hidden_states
+        self.forward_model = torch.compile(forward) if tc.run.compile else forward
         self.num_params = sum(p.numel() for p in self.model.parameters())
 
         self.display = TrainingDisplay(
@@ -186,16 +198,20 @@ class Trainer:
         return [t.to(self.device) for t in tensors]
 
     def _loss(self, inputs, targets):
+        """Return (cross-entropy, weighted MoE aux term). aux is None on no-grad forwards (eval)."""
         with self.autocast():
-            logits = self.forward_model(inputs)
-        loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.reshape(-1))
+            out = self.forward_model(inputs)
+            if self.fsdp:
+                ce = F.cross_entropy(out.float().view(-1, out.size(-1)), targets.reshape(-1))
+            else:
+                ce = chunked_cross_entropy(out, self.model.lm_head.weight, targets, self.cfg.train.loss_chunk_size)
 
-        # MoE load-balancing term; aux_loss is only set on grad-enabled forwards,
-        # so eval loss stays pure cross-entropy.
+        # MoE load-balancing term; the model resets aux_loss to None on no-grad
+        # forwards, so eval loss stays pure cross-entropy.
         aux = self.model.aux_loss
         if aux is not None:
-            loss = loss + self.model_config.moe.aux_weight * aux.float()
-        return loss
+            aux = self.model_config.moe.aux_weight * aux.float()
+        return ce, aux
 
     # Training
 
@@ -234,7 +250,7 @@ class Trainer:
             while self.step < max_steps:
                 self.display.set_phase("TRAINING")
                 step_start = time.perf_counter()
-                loss, grad_norm, lr = self._train_step()
+                loss, aux, grad_norm, lr = self._train_step()
                 step_time = time.perf_counter() - step_start
                 self.step += 1
                 self.tokens_seen += tc.tokens_per_step
@@ -242,6 +258,7 @@ class Trainer:
                 if self.step % tc.train.log_every == 0 or self.step == max_steps:
                     # Only sync GPU -> CPU on log steps
                     loss = (loss.full_tensor() if hasattr(loss, "full_tensor") else loss).item()
+                    aux = (aux.full_tensor() if hasattr(aux, "full_tensor") else aux).item()
                     grad_norm = (grad_norm.full_tensor() if hasattr(grad_norm, "full_tensor") else grad_norm).item()
                     if not math.isfinite(loss):
                         raise FloatingPointError(f"loss is {loss} at step {self.step}")
@@ -253,6 +270,7 @@ class Trainer:
                     self.metrics.log_train(
                         step=self.step,
                         loss=loss,
+                        aux_loss=aux,
                         lr=lr,
                         grad_norm=grad_norm,
                         tokens_seen=self.tokens_seen,
@@ -260,8 +278,8 @@ class Trainer:
                         max_memory_gb=memory_gb,
                     )
                     log.info(
-                        "step %d/%d | loss %.4f | lr %.2e | grad norm %.3f | %s tok/s | mem %.2f GB",
-                        self.step, max_steps, loss, lr, grad_norm, f"{tokens_per_sec:,.0f}", memory_gb,
+                        "step %d/%d | loss %.4f | aux %.4f | lr %.2e | grad norm %.3f | %s tok/s | mem %.2f GB",
+                        self.step, max_steps, loss, aux, lr, grad_norm, f"{tokens_per_sec:,.0f}", memory_gb,
                     )
                     window_start, window_tokens = time.perf_counter(), 0
 
@@ -301,13 +319,17 @@ class Trainer:
         accum = tc.train.grad_accum_steps
         self.model.train()
 
-        total_loss = torch.zeros((), device=self.device)
+        total_ce = torch.zeros((), device=self.device)
+        total_aux = torch.zeros((), device=self.device)
         for micro in range(accum):
             inputs, targets = self._to_device(
                 *self.train_data.train_batch(tc.train.batch_size, tc.run.seed, self.step, micro)
             )
-            loss = self._loss(inputs, targets)
-            total_loss += loss.detach()
+            ce, aux = self._loss(inputs, targets)
+            loss = ce if aux is None else ce + aux
+            total_ce += ce.detach()
+            if aux is not None:
+                total_aux += aux.detach()
             self.scaler.scale(loss / accum).backward()
             self.display.update_micro(micro + 1)
 
@@ -321,8 +343,9 @@ class Trainer:
         self.optimizer.zero_grad(set_to_none=True)
         self.scheduler.step()
 
-        # Returned as GPU tensors; the train loop calls .item() only on log steps
-        return total_loss / accum, grad_norm, lr
+        # Returned as GPU tensors; the train loop calls .item() only on log steps.
+        # loss is pure cross-entropy (comparable with eval); aux is logged on its own.
+        return total_ce / accum, total_aux / accum, grad_norm, lr
 
     # Evaluation
 
@@ -336,7 +359,8 @@ class Trainer:
         batches = self.eval_data.eval_batches(tc.eval.batch_size, tc.eval.batches, tc.run.seed)
         for i, (inputs, targets) in enumerate(batches, 1):
             self.display.set_phase("EVALUATING", f"{i}/{tc.eval.batches}")
-            losses.append(self._loss(*self._to_device(inputs, targets)).item())
+            ce, _ = self._loss(*self._to_device(inputs, targets))
+            losses.append(ce.item())
         eval_loss = sum(losses) / len(losses)
         row = self.metrics.log_eval(self.step, eval_loss, self.tokens_seen)
         log.info("eval step %d | loss %.4f | perplexity %.2f", self.step, eval_loss, row["perplexity"])

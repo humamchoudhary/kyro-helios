@@ -3,6 +3,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+ROPE_CACHE_LEN = 4096  # positions precomputed per module; longer inputs build their tables on the fly
+
 
 def _rope_cos_sin(seq_len, head_dim, device, base=10000.0):
     """RoPE cos/sin tables [T, head_dim/2], computed in fp32."""
@@ -22,6 +24,20 @@ def _apply_rope(x, cos, sin):
     sin = torch.cat([sin, sin], dim=-1)
     rotated = torch.cat([-x2, x1], dim=-1)
     return x * cos + rotated * sin
+
+
+def _register_rope(module, head_dim, base):
+    """Precompute RoPE tables as non-persistent buffers (not saved in checkpoints)."""
+    cos, sin = _rope_cos_sin(ROPE_CACHE_LEN, head_dim, None, base)
+    module.register_buffer("rope_cos", cos, persistent=False)
+    module.register_buffer("rope_sin", sin, persistent=False)
+
+
+def _rope_for(module, seq_len, device):
+    """cos/sin [T, head_dim/2] from the module's cached tables (computed fresh past the cache)."""
+    if seq_len <= module.rope_cos.size(0):
+        return module.rope_cos[:seq_len], module.rope_sin[:seq_len]
+    return _rope_cos_sin(seq_len, module.head_dim, device, module.rope_base)
 
 
 class GatedMLA(nn.Module):
@@ -48,6 +64,7 @@ class GatedMLA(nn.Module):
 
         if rope:
             assert head_dim % 2 == 0, f"RoPE needs an even head_dim, got {head_dim}"
+            _register_rope(self, head_dim, rope_base)
 
         # Query projection
         self.q_proj = nn.Linear(dim, self.inner_dim, bias=False)
@@ -94,9 +111,9 @@ class GatedMLA(nn.Module):
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
-        # Rotary position signal (the model has no other positional encoding)
+        # Rotary position signal
         if self.rope:
-            cos, sin = _rope_cos_sin(T, self.head_dim, x.device, self.rope_base)
+            cos, sin = _rope_for(self, T, x.device)
             q = _apply_rope(q, cos, sin)
             k = _apply_rope(k, cos, sin)
 

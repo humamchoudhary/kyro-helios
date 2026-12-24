@@ -1,4 +1,4 @@
-"""Tokenize a text source once into flat uint32 token files.
+"""Tokenize a text source once into flat token files (uint16 if the vocab fits, else uint32).
 
 Output layout (``output_dir``):
     train/tokens.bin   all training documents, each followed by the eos token
@@ -22,9 +22,14 @@ from helios.utils.config import resolve_path
 
 log = logging.getLogger(__name__)
 
-TOKEN_DTYPE = np.uint32
+TOKEN_DTYPE = np.uint32  # fallback when meta.json has no dtype (older datasets)
 META_FILE = "meta.json"
 TOKENS_FILE = "tokens.bin"
+
+
+def token_dtype(tokenizer_size):
+    """uint16 when every token id fits (half the disk and page cache), else uint32."""
+    return np.uint16 if tokenizer_size <= 2**16 else np.uint32
 
 
 def iter_hf_documents(cfg):
@@ -84,6 +89,7 @@ def prepare_dataset(data_cfg, tokenizer, tokenizer_cfg, overwrite=False):
         path.parent.mkdir(parents=True, exist_ok=True)
 
     eos = eos_token_id(tokenizer, tokenizer_cfg)
+    dtype = token_dtype(len(tokenizer))
     # Every eval_stride-th document goes to eval, starting with the first, so the
     # eval split is spread evenly through the source and is never empty
     eval_stride = max(2, round(1 / data_cfg.eval_fraction))
@@ -103,7 +109,7 @@ def prepare_dataset(data_cfg, tokenizer, tokenizer_cfg, overwrite=False):
             for ids in encoded:
                 split = "eval" if doc_index % eval_stride == 0 else "train"
                 doc_index += 1
-                np.asarray(ids + [eos], dtype=TOKEN_DTYPE).tofile(files[split])
+                np.asarray(ids + [eos], dtype=dtype).tofile(files[split])
                 counts[split]["documents"] += 1
                 counts[split]["tokens"] += len(ids) + 1
 
@@ -134,7 +140,7 @@ def prepare_dataset(data_cfg, tokenizer, tokenizer_cfg, overwrite=False):
         "eos_token_id": int(eos),
         "tokenizer_size": len(tokenizer),
         "model_vocab_size": model_vocab_size(tokenizer, tokenizer_cfg),
-        "dtype": np.dtype(TOKEN_DTYPE).name,
+        "dtype": np.dtype(dtype).name,
         "splits": counts,
         "source": data_cfg.to_dict(),
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),

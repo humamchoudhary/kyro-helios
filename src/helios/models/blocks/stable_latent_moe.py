@@ -29,7 +29,7 @@ class LatentExpert(nn.Module):
 
 
 class StableLatentMoE(nn.Module):
-    def __init__(self, dim=256, latent_dim=128, hidden_dim=256, num_experts=8, top_k=2, capacity_factor=1.5):
+    def __init__(self, dim=256, latent_dim=128, hidden_dim=256, num_experts=8, top_k=2, capacity_factor=2.0):
         super().__init__()
 
         self.num_experts = num_experts
@@ -89,20 +89,26 @@ class StableLatentMoE(nn.Module):
 
         # Calculate expert outputs: dispatch every (token, k) slot into a fixed-size
         # [E, capacity, latent] buffer, run all experts with batched matmuls, gather back.
-        # No GPU->CPU syncs. Slots past an expert's capacity are dropped (output 0 for
-        # that slot; the token still flows through the residual path).
+        # No GPU->CPU syncs. In training, slots past an expert's capacity are dropped
+        # (output 0 for that slot; the token still gets the shared expert and the
+        # residual path). Outside training the capacity is B*T (an expert can get each
+        # token at most once), so nothing is dropped and a token's output never
+        # depends on what else is in the batch.
         E, K = self.num_experts, self.top_k
         z_flat = z.reshape(B * T, -1)
         L = z_flat.size(-1)
         S = B * T * K
-        capacity = max(1, math.ceil(self.capacity_factor * S / E))
+        if self.training:
+            capacity = min(B * T, max(1, math.ceil(self.capacity_factor * S / E)))
+        else:
+            capacity = B * T
 
         flat_experts = indices.reshape(-1)  # [S]
         one_hot = F.one_hot(flat_experts, E)  # [S, E]
 
-        # Switch-style load-balancing loss: E * sum(f_i * p_i). Equals ~E when
-        # slots are spread evenly over experts and grows as the router collapses.
-        # Computed in fp32; picked up by HybridTransformer.hidden_states.
+        # Switch-style load-balancing loss: E * sum(f_i * p_i). Equals ~1 when
+        # slots are spread evenly over experts and grows toward E as the router
+        # collapses. Computed in fp32; picked up by HybridTransformer.hidden_states.
         f = one_hot.float().mean(0)          # fraction of slots per expert [E]
         p = probs.float().mean(dim=(0, 1))   # mean router prob per expert  [E]
         self.last_aux = E * (f * p).sum()

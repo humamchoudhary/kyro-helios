@@ -36,16 +36,20 @@ class ArchitectureConfig:
     dim: int = 512
     n_stages: int = 6
     hybrid_layers_per_stage: int = 3
+    tie_embeddings: bool = True
 
 
 @dataclass
 class KDAConfig:
     mode: str = "chunk"
+    safe_gate: bool = False           # needs lower_bound; enables fla's faster tensor-core kernels
+    lower_bound: float | None = None  # gate clamp in log space, e.g. -5.0
 
 
 @dataclass
 class SlidingWindowConfig:
     window_size: int = 128
+    rope_base: float = 10000.0
 
 
 @dataclass
@@ -70,12 +74,14 @@ class MoEConfig:
     top_k: int = 4
     latent_dim: int = 256
     expert_hidden_dim: int = 256
-    aux_weight: float = 0.01  # load-balancing loss weight (0 disables it)
+    capacity_factor: float = 2.0  # training slot budget per expert (x average load); eval never drops
+    aux_weight: float = 0.01  # load-balancing loss weight per MoE layer (0 disables it)
 
 
 @dataclass
 class AttnResConfig:
     checkpoint: bool = True
+    checkpoint_sublayers: bool = False  # recompute attention / MoE sublayers in backward
 
 @dataclass
 class ShardingConfig:
@@ -103,8 +109,14 @@ class HeliosConfig:
             raise ValueError(
                 f"moe.top_k ({self.moe.top_k}) must be between 1 and moe.num_experts ({self.moe.num_experts})"
             )
+        if (dim // heads) % 2 != 0:
+            raise ValueError(f"head_dim ({dim // heads}) must be even for RoPE")
         if self.attention.kda.mode not in ("chunk", "fused_recurrent"):
             raise ValueError(f"attention.kda.mode must be 'chunk' or 'fused_recurrent', got {self.attention.kda.mode!r}")
+        if self.attention.kda.safe_gate and self.attention.kda.lower_bound is None:
+            raise ValueError("attention.kda.safe_gate needs attention.kda.lower_bound (e.g. -5.0)")
+        if self.moe.capacity_factor <= 0:
+            raise ValueError("moe.capacity_factor must be > 0")
         if self.tokenizer.pad_vocab_to_multiple_of < 1:
             raise ValueError("tokenizer.pad_vocab_to_multiple_of must be >= 1")
 

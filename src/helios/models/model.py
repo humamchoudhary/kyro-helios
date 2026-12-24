@@ -51,7 +51,12 @@ def shard_model(model, mesh, cpu_offload=False):
 
 
 def build_model(vocab_size, config: HeliosConfig, device, mesh=None):
-    """Build the model directly on ``device``, then shard it if a mesh is given."""
+    """Build the model directly on ``device``, then shard it if a mesh is given.
+
+    ``sharding.cpu_offload`` is handled here only for the multi-GPU FSDP2 case.
+    On a single GPU (mesh is None) the trainer offloads the optimizer instead
+    (see helios.train.optim.CPUOffloadAdamW).
+    """
     with torch.device(device):
         model = HybridTransformer(vocab_size=vocab_size, config=config)
     if mesh is not None and config.sharding.shard:
@@ -60,10 +65,11 @@ def build_model(vocab_size, config: HeliosConfig, device, mesh=None):
 
 
 class Stage(nn.Module):
-    """N x (HybridAttention + MoE) then 1 x (Gated MLA + MoE).
+    """N x (HybridAttention + MoE) then 1 x (Gated MLA + MoE). One Block AttnRes block.
 
-    The residual state is the AttnRes pair ``(outs, keys)``. Every sublayer reads
-    from all earlier outputs and appends its own.
+    The residual state is the AttnRes pair ``(outs, keys)`` of finished block
+    summaries. Every sublayer reads from those plus this stage's running sum;
+    at the end the stage's sum is appended as a new summary.
     """
 
     def __init__(self, config: HeliosConfig):
@@ -79,6 +85,7 @@ class Stage(nn.Module):
                 hidden_dim=moe_cfg.expert_hidden_dim,
                 num_experts=moe_cfg.num_experts,
                 top_k=moe_cfg.top_k,
+                capacity_factor=moe_cfg.capacity_factor,
             )
 
         layers = []
@@ -91,6 +98,9 @@ class Stage(nn.Module):
                     num_heads=attn.num_heads,
                     window_size=attn.sliding_window.window_size,
                     kda_mode=attn.kda.mode,
+                    kda_safe_gate=attn.kda.safe_gate,
+                    kda_lower_bound=attn.kda.lower_bound,
+                    rope_base=attn.sliding_window.rope_base,
                 )
             )
             layers.append(moe())
@@ -111,16 +121,23 @@ class Stage(nn.Module):
 
         self.sublayers = nn.ModuleList(
             [
-                ResSublayer(dim, fn, use_checkpoint=config.attn_res.checkpoint)
+                ResSublayer(
+                    dim,
+                    fn,
+                    use_checkpoint=config.attn_res.checkpoint,
+                    checkpoint_fn=config.attn_res.checkpoint_sublayers,
+                )
                 for fn in layers
             ]
         )
 
     def forward(self, outs, keys):
+        partial = None
         for sublayer in self.sublayers:
-            outs, keys = sublayer(outs, keys)
+            partial = sublayer(outs, keys, partial)
 
-        return outs, keys
+        # This stage's sum becomes one new depth source for every later stage
+        return outs + [partial], keys + [rms_unit(partial)]
 
 
 class StageGroup(nn.Module):
@@ -130,7 +147,7 @@ class StageGroup(nn.Module):
 
     def forward(self, outs, keys):
         for stage in self.stages:
-            out, keys = stage(outs, keys)
+            outs, keys = stage(outs, keys)
         return outs, keys
 
 
@@ -146,25 +163,14 @@ class HybridTransformer(nn.Module):
         # Token embedding
         self.embedding = nn.Embedding(vocab_size, dim)
 
-        # N stages
+        # N stages, grouped into FSDP units of ``stage_group`` stages
         stages = [Stage(self.config) for _ in range(self.config.architecture.n_stages)]
         group_size = self.config.sharding.stage_group
-        if self.config.sharding.shard:
-            self.stages = nn.ModuleList(
-                [
-                    StageGroup(stages[i : i + group_size])
-                    for i in range(0, len(stages), group_size)
-                ]
-            )
-        else:
-            self.stages = nn.ModuleList(
-                [
-                    StageGroup(stages[i : i + group_size])
-                    for i in range(0, len(stages), group_size)
-                ]
-            )
+        self.stages = nn.ModuleList(
+            [StageGroup(stages[i : i + group_size]) for i in range(0, len(stages), group_size)]
+        )
 
-        # Final depth mix: the LM head also picks across all layer outputs
+        # Final depth mix: the LM head also picks across all stage summaries
         self.out_mixer = DepthMixer(dim, use_checkpoint=self.config.attn_res.checkpoint)
 
         # Final normalization
@@ -172,6 +178,13 @@ class HybridTransformer(nn.Module):
 
         # Language model head
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
+        if self.config.architecture.tie_embeddings:
+            # Shared matrix: small init so the initial logits are not huge
+            nn.init.normal_(self.embedding.weight, std=0.02)
+            self.lm_head.weight = self.embedding.weight
+
+        # Plain list (not registered as submodules): used to collect the aux loss
+        self.moe_layers = [m for m in self.modules() if isinstance(m, StableLatentMoE)]
 
         # MoE load-balancing loss, summed over all MoE layers during a training
         # forward (grad-enabled); None otherwise. Added to CE by the trainer.
@@ -198,11 +211,9 @@ class HybridTransformer(nn.Module):
         for stage in self.stages:
             outs, keys = stage(outs, keys)
 
-        # Sum every MoE layer's load-balancing loss (training forwards only)
-        if torch.is_grad_enabled():
-            self.aux_loss = sum(
-                m.last_aux for m in self.modules() if isinstance(m, StableLatentMoE)
-            )
+        # Sum every MoE layer's load-balancing loss (training forwards only).
+        # Reset to None otherwise so eval never picks up a stale training value.
+        self.aux_loss = sum(m.last_aux for m in self.moe_layers) if torch.is_grad_enabled() else None
 
         x = self.out_mixer(outs, keys)
 

@@ -11,16 +11,20 @@ class KimiDeltaAttention(nn.Module):
     gated output norm. CUDA only.
     """
 
-    def __init__(self, dim, num_heads=4, mode="chunk"):
+    def __init__(self, dim, num_heads=4, mode="chunk", safe_gate=False, lower_bound=None):
         super().__init__()
 
         assert dim % num_heads == 0
 
+        # safe_gate + lower_bound: the decay gate is clamped to [lower_bound, 0),
+        # which lets fla use its faster tensor-core kernels
         self.inner = _FlaKDA(
             hidden_size=dim,
             num_heads=num_heads,
             head_dim=dim // num_heads,
             mode=mode,
+            safe_gate=safe_gate,
+            lower_bound=lower_bound,
         )
 
     def forward(self, x):

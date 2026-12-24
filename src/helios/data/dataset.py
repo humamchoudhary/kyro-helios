@@ -5,12 +5,13 @@ order depends only on the step number. Resuming from a checkpoint gives exactly
 the batches an uninterrupted run would have seen, with no sampler state to save.
 """
 
+import json
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from helios.data.prepare import TOKEN_DTYPE, TOKENS_FILE
+from helios.data.prepare import META_FILE, TOKEN_DTYPE, TOKENS_FILE
 
 EVAL_STREAM = 2**31 - 1  # RNG stream id reserved for the fixed eval batches
 
@@ -21,7 +22,10 @@ class TokenDataset:
         if not path.exists():
             raise FileNotFoundError(f"{path} not found; run scripts/prepare_data.py first")
 
-        self.tokens = np.memmap(path, dtype=TOKEN_DTYPE, mode="r")
+        # The token dtype (uint16 / uint32) is recorded in <processed_dir>/meta.json
+        meta_path = path.parent.parent / META_FILE
+        dtype = json.loads(meta_path.read_text()).get("dtype", TOKEN_DTYPE) if meta_path.exists() else TOKEN_DTYPE
+        self.tokens = np.memmap(path, dtype=dtype, mode="r")
         self.seq_len = seq_len
 
         if len(self.tokens) <= seq_len + 1:

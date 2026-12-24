@@ -6,29 +6,35 @@ from helios.models.blocks.sliding_attention import SlidingWindowAttention
 
 
 class HybridAttention(nn.Module):
-    def __init__(self, dim, num_heads=4, window_size=128, kda_mode="chunk"):
+    """KDA (long-range memory) and sliding-window attention (local detail) in parallel.
+
+    Each branch already ends in its own output projection, so their outputs are
+    summed: a Linear over the concatenation would just be a second linear map
+    stacked on those projections.
+    """
+
+    def __init__(
+        self,
+        dim,
+        num_heads=4,
+        window_size=128,
+        kda_mode="chunk",
+        kda_safe_gate=False,
+        kda_lower_bound=None,
+        rope_base=10000.0,
+    ):
         super().__init__()
 
-        self.kda = KimiDeltaAttention(dim=dim, num_heads=num_heads, mode=kda_mode)
-
-        self.sliding = SlidingWindowAttention(
-            dim=dim, num_heads=num_heads, window_size=window_size
+        self.kda = KimiDeltaAttention(
+            dim=dim, num_heads=num_heads, mode=kda_mode, safe_gate=kda_safe_gate, lower_bound=kda_lower_bound
         )
 
-        self.combine = nn.Linear(dim * 2, dim)
+        self.sliding = SlidingWindowAttention(
+            dim=dim, num_heads=num_heads, window_size=window_size, rope_base=rope_base
+        )
 
     def forward(self, x):
-
-        # Long-term memory
-        delta_out = self.kda(x)
-
-        # Local token retrieval
-        sliding_out = self.sliding(x)
-
-        # Combine both branches
-        out = torch.cat([delta_out, sliding_out], dim=-1)
-
-        return self.combine(out)
+        return self.kda(x) + self.sliding(x)
 
 
 if __name__ == "__main__":
