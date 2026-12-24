@@ -23,9 +23,9 @@ train:
   display: rich                # rich = live dashboard | plain = log lines only (auto-plain when not a terminal)
 
 eval:
-  every: 500                   # steps between evals
+  every: 100                   # steps between evals
   batches: 50                  # fixed eval batches per eval
-  batch_size: 4
+  batch_size: 128
   sample_prompts:              # text generated at every eval (saved to samples.jsonl), one prompt per line
     - "The history of science"
     - "Capital of Pakistan"
@@ -44,13 +44,13 @@ optimizer:
 
 scheduler:
   name: cosine                 # cosine | linear | constant
-  warmup_steps: 1000
+  warmup_steps: 500
   min_lr_ratio: 0.1            # final lr = learning_rate * min_lr_ratio
 
 checkpoint:
   enabled: true
   dir: artifacts/checkpoints   # checkpoints/<run name>/step_XXXXXXXX/
-  save_every: 500             # steps between checkpoints
+  save_every: 50             # steps between checkpoints
   keep_last: 5                 # older step checkpoints are deleted
   save_best: true              # also keep checkpoints/<run name>/best/ (lowest eval loss)
   # resume_from: artifacts/checkpoints/helios-solar-0.0.1-20261222-160429/step_00000282
