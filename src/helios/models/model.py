@@ -1,4 +1,6 @@
+import logging
 import os
+import time
 
 import torch
 import torch.distributed as dist
@@ -19,6 +21,8 @@ from helios.models.blocks import (
     rms_unit,
 )
 from helios.models.config import HeliosConfig, load_config
+
+log = logging.getLogger(__name__)
 
 
 def setup_distributed():
@@ -235,6 +239,150 @@ def model_size(model):
     print(f"Parameter memory: {total_bytes / 1024**2:.2f} MB")
 
 
+# Forward profiling (model.py only): HELIOS_VERBOSE=1 python src/helios/models/model.py
+
+VERBOSE_ENV = "HELIOS_VERBOSE"
+GB = 1024**3
+_SHORT_NAMES = {"HybridAttention": "HybridAttention", "StableLatentMoE": "MoE", "GatedMLA": "GatedMLA"}
+
+
+def verbose_enabled():
+    """True when HELIOS_VERBOSE is 1 / true / yes / on (any case)."""
+    return os.environ.get(VERBOSE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _fmt_bytes(n):
+    sign = "-" if n < 0 else "+"
+    n = abs(n)
+    return f"{sign}{n / GB:.2f} GB" if n >= GB else f"{sign}{n / 1024**2:.1f} MB"
+
+
+def _weights_location(module):
+    """Where a module's weights are stored at rest: resident on the GPU, or offloaded to CPU (FSDP2)."""
+    devices = set()
+    for p in module.parameters():
+        local = p.to_local() if hasattr(p, "to_local") else p  # FSDP2 params are DTensors
+        devices.add(local.device.type)
+    if not devices:
+        return "no weights"
+    if "cpu" in devices:
+        return "weights offloaded to cpu -> streamed to GPU"
+    return "weights resident on " + "/".join(sorted(devices))
+
+
+class ForwardLogger:
+    """Forward hooks that log time and memory for every forward step.
+
+    Steps: embedding, each stage's sublayers and the stage total, out_mixer,
+    norm, lm_head. Each line has the step's time (GPU-synced), the memory it
+    keeps (allocated delta: activations held for backward + its output), the
+    peak inside it (sublayer-level steps), total allocated, and where its weights
+    are stored at rest. The pre-hook runs before FSDP2's own load hook, so under
+    FSDP2 CPU offload the time includes streaming the weights in. Hooks do
+    nothing until ``active`` is set.
+    """
+
+    def __init__(self, model, emit=print):
+        self.emit = emit
+        self.active = False
+        self.peak = 0
+        self._starts = {}
+        self._handles = []
+
+        steps = [("embedding", model.embedding, True)]
+        stage_idx = 0
+        for group in model.stages:
+            for stage in group.stages:
+                stage_idx += 1
+                for i, sub in enumerate(stage.sublayers, 1):
+                    kind = type(sub.fn).__name__
+                    steps.append((f"stage {stage_idx}.{i} {_SHORT_NAMES.get(kind, kind)}", sub, True))
+                steps.append((f"stage {stage_idx} total", stage, False))
+        steps += [("out_mixer", model.out_mixer, True), ("norm", model.norm, True), ("lm_head", model.lm_head, True)]
+
+        # Snapshot weight locations now, at rest (FSDP2 swaps in GPU copies during forward)
+        self.any_offloaded = False
+        for name, module, leaf in steps:
+            where = _weights_location(module)
+            self.any_offloaded |= "offloaded" in where
+            self._handles.append(module.register_forward_pre_hook(self._pre(module, leaf), prepend=True))
+            self._handles.append(module.register_forward_hook(self._post(module, name, leaf, where)))
+
+    def _pre(self, module, leaf):
+        def hook(mod, args):
+            if not self.active:
+                return
+            torch.cuda.synchronize()
+            if leaf:
+                # Keep the overall peak, then measure this step's own peak from here
+                self.peak = max(self.peak, torch.cuda.max_memory_allocated())
+                torch.cuda.reset_peak_memory_stats()
+            self._starts[module] = (time.perf_counter(), torch.cuda.memory_allocated())
+
+        return hook
+
+    def _post(self, module, name, leaf, where):
+        def hook(mod, args, output):
+            if not self.active:
+                return
+            torch.cuda.synchronize()
+            t0, m0 = self._starts.pop(module)
+            ms = (time.perf_counter() - t0) * 1e3
+            alloc = torch.cuda.memory_allocated()
+            mem = _fmt_bytes(alloc - m0)
+            if leaf:
+                peak = torch.cuda.max_memory_allocated()
+                self.peak = max(self.peak, peak)
+                mem += f", peak {_fmt_bytes(peak - m0)}"
+            self.emit(f"[fwd] {name:<26} {ms:9.1f} ms | {mem} (alloc {alloc / GB:.2f} GB) | {where}")
+
+        return hook
+
+    def remove(self):
+        for handle in self._handles:
+            handle.remove()
+        self._handles.clear()
+
+
+def profile_forward(model, tokens, emit=print):
+    """One warm-up forward, then one logged forward in training mode (bf16 autocast, grads on).
+
+    Every rank must call this under FSDP (same forwards); pass a no-op ``emit`` off rank 0.
+    """
+    B, T = tokens.shape
+    tracker = ForwardLogger(model, emit)
+
+    # Warm-up: the first forward compiles fla's Triton kernels, which would swamp the timings
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        model(tokens)
+    torch.cuda.synchronize()
+    emit(f"[fwd] warm-up done | profiling one training-mode forward: batch {B} x seq {T}, bf16 autocast, grads on")
+
+    tracker.active = True
+    torch.cuda.reset_peak_memory_stats()
+    t0, m0 = time.perf_counter(), torch.cuda.memory_allocated()
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        logits = model(tokens)
+    torch.cuda.synchronize()
+    tracker.active = False
+
+    ms = (time.perf_counter() - t0) * 1e3
+    alloc = torch.cuda.memory_allocated()
+    peak = max(tracker.peak, torch.cuda.max_memory_allocated())
+    emit(
+        f"[fwd] {'TOTAL':<26} {ms:9.1f} ms | {_fmt_bytes(alloc - m0)} (alloc {alloc / GB:.2f} GB) "
+        f"| peak {peak / GB:.2f} GB | {B * T / (ms / 1e3):,.0f} tok/s (forward only)"
+    )
+    if not tracker.any_offloaded:
+        emit(
+            "[fwd] all weights resident on GPU: nothing is loaded/offloaded during forward "
+            "(single-GPU cpu_offload only moves optimizer state, at the optimizer step)"
+        )
+
+    tracker.remove()
+    del logits
+
+
 # Example (CUDA only: KDA runs on flash-linear-attention's Triton kernels)
 if __name__ == "__main__":
     import argparse
@@ -242,6 +390,7 @@ if __name__ == "__main__":
     from torchinfo import summary
 
     from helios.data.tokenizer import load_tokenizer, model_vocab_size
+    from helios.utils.logging import setup_logging
 
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -249,6 +398,8 @@ if __name__ == "__main__":
         default=None,
         help="model config YAML (default: configs/model/config.yaml)",
     )
+    parser.add_argument("--batch-size", type=int, default=2, help="sequences per forward (training uses 4)")
+    parser.add_argument("--seq-len", type=int, default=128, help="tokens per sequence (training uses 1024)")
     args = parser.parse_args()
 
     # Plain `python model.py` -> one GPU; `torchrun --nproc-per-node=N model.py` -> sharded over N GPUs
@@ -264,9 +415,17 @@ if __name__ == "__main__":
         )
 
     model = build_model(vocab_size, config, device, mesh)
+    print("Model Loaded")
 
-    tokens = torch.randint(0, len(tokenizer), (2, 128), device=device)
+    tokens = torch.randint(0, len(tokenizer), (args.batch_size, args.seq_len), device=device)
+    print(f"Tokens Loaded {tokens}")
 
+
+    # HELIOS_VERBOSE=1: per-step forward timing / memory / weight location
+    if verbose_enabled():
+        setup_logging()
+        profile_forward(model, tokens, emit=log.info if is_main else (lambda *a: None))
+    print("Forwards Pass")
     # with torch.autocast(device.type, dtype=torch.bfloat16):
     logits = model(tokens)
 
@@ -279,7 +438,7 @@ if __name__ == "__main__":
             verbose=1,
         )
         print(logits.shape)
-        # [2, 128, vocab_size]
+        # [batch_size, seq_len, vocab_size]
     else:
         # FSDP collectives: every rank must run the same forward passes as rank 0's summary
         model(tokens)
