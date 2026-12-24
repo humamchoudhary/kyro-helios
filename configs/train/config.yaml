@@ -13,9 +13,9 @@ data:
   seq_len: 512
 
 train:
-  max_steps: 22000             # optimizer steps (22000 x 262,144 tokens ~ 5.8B tokens, under one pass of the data)
-  batch_size: 4                # micro-batch size (sequences per forward pass)
-  grad_accum_steps: 64         # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
+  max_steps: 3000             # optimizer steps (22000 x 262,144 tokens ~ 5.8B tokens, under one pass of the data)
+  batch_size: 8                # micro-batch size (sequences per forward pass)
+  grad_accum_steps: 16         # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
   grad_clip: 1.0               # max gradient norm (0 = off)
   loss_chunk_size: 1024        # tokens per LM-head + cross-entropy chunk (0 = no chunking)
   log_every: 10                # steps between train log lines
@@ -50,7 +50,7 @@ scheduler:
 checkpoint:
   enabled: true
   dir: artifacts/checkpoints   # checkpoints/<run name>/step_XXXXXXXX/
-  save_every: 1000             # steps between checkpoints
+  save_every: 500             # steps between checkpoints
   keep_last: 5                 # older step checkpoints are deleted
   save_best: true              # also keep checkpoints/<run name>/best/ (lowest eval loss)
   # resume_from: artifacts/checkpoints/helios-solar-0.0.1-20261222-160429/step_00000282
