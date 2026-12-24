@@ -136,6 +136,8 @@ class Trainer:
         # so the full [tokens, vocab] logits are never stored. FSDP2 gathers params in
         # the root module's forward hooks, so the sharded path goes through model(...)
         forward = self.model if self.fsdp else self.model.hidden_states
+
+        torch._dynamo.config.recompile_limit = 128
         self.forward_model = torch.compile(forward) if tc.run.compile else forward
         self.num_params = sum(p.numel() for p in self.model.parameters())
 

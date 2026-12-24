@@ -47,11 +47,11 @@ moe:                           # latent mixture of experts
 
 attn_res:                      # Block Attention Residuals: softmax over depth, one source per finished stage
   checkpoint: true             # recompute the depth mix in backward
-  checkpoint_sublayers: false  # also recompute every attention / MoE sublayer in backward (much less activation memory, ~30% slower)
+  checkpoint_sublayers: true  # also recompute every attention / MoE sublayer in backward (much less activation memory, ~30% slower)
 
 
 sharding:
   shard: false                 # split the model across GPUs (FSDP2) when launched with torchrun on >1 GPU
-  cpu_offload: true            # 1 GPU: AdamW state + fp32 master weights live in CPU RAM (~12 bytes/param).
+  cpu_offload: false            # 1 GPU: AdamW state + fp32 master weights live in CPU RAM (~12 bytes/param).
                                # >1 GPU with shard: FSDP2 keeps params, grads and optimizer state in CPU RAM.
   stage_group: 2

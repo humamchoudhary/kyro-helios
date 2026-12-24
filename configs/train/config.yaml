@@ -44,7 +44,7 @@ optimizer:
 
 scheduler:
   name: cosine                 # cosine | linear | constant
-  warmup_steps: 500
+  warmup_steps: 150
   min_lr_ratio: 0.1            # final lr = learning_rate * min_lr_ratio
 
 checkpoint:
