@@ -10,7 +10,7 @@ run:
 
 data:
   processed_dir: data/processed   # output of scripts/prepare_data.py
-  seq_len: 1024
+  seq_len: 512
 
 train:
   max_steps: 22000             # optimizer steps (22000 x 262,144 tokens ~ 5.8B tokens, under one pass of the data)
