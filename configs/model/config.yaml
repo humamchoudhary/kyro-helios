@@ -38,7 +38,7 @@ attention:
     rope_base: 10000.0
 
 moe:                           # latent mixture of experts
-  num_experts: 16
+  num_experts: 8
   top_k: 2
   latent_dim: 512              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 512       # SwiGLU hidden width inside each expert
