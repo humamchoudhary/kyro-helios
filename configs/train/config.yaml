@@ -14,7 +14,7 @@ data:
 
 train:
   max_steps: 3000             # optimizer steps (22000 x 262,144 tokens ~ 5.8B tokens, under one pass of the data)
-  batch_size: 32                # micro-batch size (sequences per forward pass)
+  batch_size: 128                # micro-batch size (sequences per forward pass)
   grad_accum_steps: 4         # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
   grad_clip: 1.0               # max gradient norm (0 = off)
   loss_chunk_size: 2048        # tokens per LM-head + cross-entropy chunk (0 = no chunking)

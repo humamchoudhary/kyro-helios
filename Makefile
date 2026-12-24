@@ -10,7 +10,7 @@ $(VENV):
 	$(PIP) install --upgrade pip pip-tools
 
 
-.PHONY: install install-train install-infer prepare-data train test eval infer clean model version notebook
+.PHONY: install install-train install-infer prepare-data train test eval infer clean model version notebook-train notebook-init
 
 install: install-train
 
@@ -46,7 +46,7 @@ infer: $(VENV)
 test: $(VENV)
 	$(VENV)/bin/python -m pytest -q
 
-notebook:
+notebook-train:
 	install
 	torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) src/helios/models/model.py $(ARGS)
 
