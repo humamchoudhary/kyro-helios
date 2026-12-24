@@ -42,7 +42,7 @@ moe:                           # latent mixture of experts
   top_k: 2
   latent_dim: 512              # tokens are compressed dim -> latent_dim before routing
   expert_hidden_dim: 512       # SwiGLU hidden width inside each expert
-  capacity_factor: 2.0         # training: slots per expert = capacity_factor x average load (eval / inference never drops)
+  capacity_factor: 1.0         # training: slots per expert = capacity_factor x average load (eval / inference never drops)
   aux_weight: 0.01             # load-balancing loss weight per MoE layer (train only; 0 disables)
 
 attn_res:                      # Block Attention Residuals: softmax over depth, one source per finished stage

@@ -10,7 +10,7 @@ run:
 
 data:
   processed_dir: data/processed   # output of scripts/prepare_data.py
-  seq_len: 512
+  seq_len: 1024
 
 train:
   max_steps: 3000             # optimizer steps (22000 x 262,144 tokens ~ 5.8B tokens, under one pass of the data)
@@ -18,7 +18,7 @@ train:
   grad_accum_steps: 4         # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
   grad_clip: 1.0               # max gradient norm (0 = off)
   loss_chunk_size: 2048        # tokens per LM-head + cross-entropy chunk (0 = no chunking)
-  log_every: 10                # steps between train log lines
+  log_every: 2                # steps between train log lines
   early_stopping_patience: 5   # evals without eval-loss improvement before stopping (0 = off)
   display: rich                # rich = live dashboard | plain = log lines only (auto-plain when not a terminal)
 
