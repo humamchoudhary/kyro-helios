@@ -1,0 +1,8 @@
+# stages:
+#   test:
+#     cmd: uv run python tests/dvctest.py
+# metrics:
+# - dvclive/metrics.json
+# plots:
+# - dvclive/plots/metrics:
+#     x: step

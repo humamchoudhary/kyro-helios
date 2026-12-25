@@ -1,0 +1,4 @@
+schema: '2.0'
+stages:
+  test:
+    cmd: uv run python tests/dvctest.py
