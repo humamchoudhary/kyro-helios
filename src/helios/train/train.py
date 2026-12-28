@@ -11,6 +11,7 @@ checkpoints, DVCLive) and configs/model/config.yaml (architecture, tokenizer).
 """
 
 import argparse
+import logging
 
 from helios.data.tokenizer import load_tokenizer
 from helios.model.config import load_model_config
@@ -35,12 +36,17 @@ def main(argv=None):
     args = parse_args(argv)
     setup_logging(tqdm_console=True)
 
-    train_config = load_train_config(args.train_config)
-    model_config = load_model_config(args.model_config)
-    tokenizer = load_tokenizer(model_config.tokenizer)
+    try:
+        train_config = load_train_config(args.train_config)
+        model_config = load_model_config(args.model_config)
+        tokenizer = load_tokenizer(model_config.tokenizer)
 
-    trainer = Trainer(model_config, train_config, tokenizer, resume_from=args.resume)
-    trainer.train()
+        trainer = Trainer(model_config, train_config, tokenizer, resume_from=args.resume)
+        trainer.train()
+    except Exception:
+        # Goes to the console and, once the run folder exists, to its train.log
+        logging.getLogger(__name__).exception("training failed")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -93,6 +93,11 @@ class Trainer:
         setup_logging(self.run_dir / "train.log", tqdm_console=True)
         self.checkpoints = CheckpointManager(resolve_path(tc.checkpoint.dir) / self.run_name, tc.checkpoint.keep_last)
         self.export_dir = resolve_path(tc.checkpoint.export_dir) if tc.checkpoint.export_dir else None
+        # dvc.yaml declares these as outputs; saving the DVC experiment fails if one is
+        # missing (e.g. a run that ends before its first checkpoint / best export)
+        resolve_path(tc.checkpoint.dir).mkdir(parents=True, exist_ok=True)
+        if self.export_dir is not None:
+            self.export_dir.mkdir(parents=True, exist_ok=True)
 
         set_seed(tc.run.seed)
 
@@ -341,7 +346,9 @@ class Trainer:
         max_norm = tc.train.grad_clip if tc.train.grad_clip > 0 else float("inf")
         grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm)
 
-        lr = self.optimizer.param_groups[0]["lr"]
+        # float(): torchao's 8-bit AdamW keeps lr as a CPU tensor that the scheduler
+        # updates in place; read the value now, before scheduler.step() changes it
+        lr = float(self.optimizer.param_groups[0]["lr"])
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.optimizer.zero_grad(set_to_none=True)

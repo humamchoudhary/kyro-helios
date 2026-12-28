@@ -14,6 +14,19 @@ TRAIN_FIELDS = ["step", "loss", "lr", "grad_norm", "tokens_seen", "tokens_per_se
 EVAL_FIELDS = ["step", "loss", "perplexity", "tokens_seen"]
 
 
+def _plain(value):
+    """Tensors / numpy scalars -> Python numbers (rows must stay JSON / CSV friendly)."""
+    return value.item() if hasattr(value, "item") else value
+
+
+def _json_default(obj):
+    if hasattr(obj, "item"):
+        return obj.item()
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    return str(obj)
+
+
 class MetricsTracker:
     def __init__(self, history=None):
         self.history = history or {"train": [], "eval": [], "samples": []}
@@ -21,9 +34,10 @@ class MetricsTracker:
     # Recording
 
     def log_train(self, **row):
-        self.history["train"].append({k: row.get(k) for k in TRAIN_FIELDS})
+        self.history["train"].append({k: _plain(row.get(k)) for k in TRAIN_FIELDS})
 
     def log_eval(self, step, loss, tokens_seen):
+        loss = _plain(loss)
         perplexity = math.exp(loss) if loss < 50 else float("inf")
         row = {"step": step, "loss": loss, "perplexity": perplexity, "tokens_seen": tokens_seen}
         self.history["eval"].append(row)
@@ -44,13 +58,13 @@ class MetricsTracker:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
 
-        (out / "history.json").write_text(json.dumps(self.history, indent=2))
+        (out / "history.json").write_text(json.dumps(self.history, indent=2, default=_json_default))
         _write_csv(out / "train_metrics.csv", TRAIN_FIELDS, self.history["train"])
         _write_csv(out / "eval_metrics.csv", EVAL_FIELDS, self.history["eval"])
 
         with open(out / "samples.jsonl", "w") as f:
             for row in self.history["samples"]:
-                f.write(json.dumps(row) + "\n")
+                f.write(json.dumps(row, default=_json_default) + "\n")
 
         self.plot(out / "plots")
 
