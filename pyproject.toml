@@ -29,6 +29,7 @@ train = [
     "scikit-learn",
     "seaborn",
     "tqdm",
+    "torchao"
 ]
 dev = [
     "pytest",
