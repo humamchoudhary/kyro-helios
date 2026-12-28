@@ -16,7 +16,7 @@ tokenizer:
 architecture:
   vocab_size: 49152          # embedding / LM head rows (must be >= tokenizer size; SmolLM2 = 49152)
   dim: 512                   # residual stream width
-  num_stages: 1             # each stage = attention + MoE
+  num_stages: 80             # each stage = attention + MoE
   tie_embeddings: true       # LM head reuses the token embedding matrix
   norm_eps: 1.0e-6           # RMSNorm epsilon (final norm, stage norms, SDPA q/k/gate norms)
 
@@ -29,12 +29,12 @@ attention:
                              # fused_recurrent by itself for short inference inputs)
 
 moe:
-  num_experts: 4            # routed experts per stage
+  num_experts: 32            # routed experts per stage
   hidden_dim: 1024           # routed expert hidden width
   top_k: 2                   # routed experts per token
   shared_hidden_dim: 2048    # shared expert (every token) hidden width; null = hidden_dim
   shared_gate: true          # sigmoid gate on the shared expert output
 
 offload:                     # INFERENCE ONLY: training always keeps the whole model on the GPU
-  enabled: false              # true: stream stages CPU <-> GPU | false: keep the full model on the GPU
-  prefetch_stages: 1        # future stages preloaded onto the GPU ahead of the active stage
+  enabled: true              # true: stream stages CPU <-> GPU | false: keep the full model on the GPU
+  prefetch_stages: 24        # future stages preloaded onto the GPU ahead of the active stage
