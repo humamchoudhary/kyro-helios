@@ -1,6 +1,8 @@
-# Checkpoints
+# Checkpoints / exported models (kept on disk, declared as cache:false outs in dvc.yaml)
 artifacts/checkpoints/*
+artifacts/model/
 checkpoints/
+.tmp-*
 
 # Large data / model files
 data/processed/

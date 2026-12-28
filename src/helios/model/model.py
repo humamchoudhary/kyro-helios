@@ -34,92 +34,94 @@ Basic Idea & Math (End-to-End Forward Dataflow):
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
-from helios.model.blocks.moe import MoE
-from helios.model.blocks.sdpa import SDPA
 from helios.model.blocks.stage import Stage
-
-from torchao.optim import AdamW8bit
-
-# Global configuration toggles
-OFFLOAD_TO_CPU = (
-    True  # True: stream stages between CPU & GPU | False: keep full model on GPU
-)
-PREFETCH_STAGES = (
-    24  # Number of future stages to preload onto GPU ahead of the active stage
-)
+from helios.model.config import HeliosConfig
 
 
 class Helios(nn.Module):
-    def __init__(self, vocab, num_stages, num_experts, dim, hidden_dim, top_k=2):
-        super().__init__()
-        self.offload = OFFLOAD_TO_CPU
-        self.prefetch_stages = max(1, PREFETCH_STAGES)
-        initial_device = "cpu" if self.offload else "cuda"
+    """Every size comes from ``cfg`` (configs/model/config.yaml).
 
-        self.embed = nn.Embedding(vocab, dim, device="cuda")
-        self.stages = nn.ModuleList(
-            Stage(num_experts, dim, hidden_dim, i, top_k=top_k).to(initial_device)
-            for i in range(num_stages)
-        )
-        self.norm = nn.RMSNorm(dim, eps=1e-6, device="cuda")
-        self.head = nn.Linear(dim, vocab, bias=False, device="cuda")
+    ``device``  where the embedding, final norm and LM head live (and the stages
+                when not offloading).
+    ``offload`` stream stages CPU <-> GPU during forward. Inference only; ``None``
+                means ``cfg.offload.enabled``. The trainer always passes ``False``.
+    """
+
+    def __init__(self, cfg: HeliosConfig, device="cuda", offload=None):
+        super().__init__()
+        self.config = cfg
+        arch = cfg.architecture
+
+        self.offload = cfg.offload.enabled if offload is None else offload
+        self.prefetch_stages = max(1, cfg.offload.prefetch_stages)
+        self.gradient_checkpointing = False  # set by the trainer (train.activation_checkpointing)
+
+        device = torch.device(device)
+        if self.offload and device.type != "cuda":
+            raise ValueError("offload streams stages to a CUDA device; pass device='cuda'")
+        initial_device = torch.device("cpu") if self.offload else device
+
+        self.embed = nn.Embedding(arch.vocab_size, arch.dim, device=device)
+        with initial_device:
+            self.stages = nn.ModuleList(Stage(cfg, i) for i in range(arch.num_stages))
+        self.norm = nn.RMSNorm(arch.dim, eps=arch.norm_eps, device=device)
+        self.head = nn.Linear(arch.dim, arch.vocab_size, bias=False, device=device)
 
         # Share embedding and output projection weights
-        self.head.weight = self.embed.weight
+        self.tie_weights()
 
-        if self.offload:
-            self.copy_stream = torch.cuda.Stream()
-            self._register_backward_hooks()
+        self.copy_stream = torch.cuda.Stream(device) if self.offload else None
+
+    def tie_weights(self):
+        """Point the LM head at the embedding matrix (call again after loading weights with assign=True)."""
+        if self.config.architecture.tie_embeddings:
+            self.head.weight = self.embed.weight
+
+    def place(self, device, offload, prefetch_stages=None):
+        """Move the weights for inference.
+
+        embed / norm / head go to ``device``; the stages stay in CPU RAM when
+        ``offload`` (forward streams them in) or go to ``device`` otherwise.
+        """
+        device = torch.device(device)
+        if offload and device.type != "cuda":
+            raise ValueError("offload streams stages to a CUDA device")
+        self.offload = offload
+        if prefetch_stages is not None:
+            self.prefetch_stages = max(1, prefetch_stages)
+
+        self.embed.to(device)
+        self.norm.to(device)
+        self.head.to(device)
+        self.stages.to("cpu" if offload else device)
+        self.copy_stream = torch.cuda.Stream(device) if offload else None
+        return self
 
     def _is_on_cpu(self, module: nn.Module) -> bool:
         p = next(module.parameters(), None)
         return p is not None and p.device.type == "cpu"
 
-    def _register_backward_hooks(self):
-        for i, stage in enumerate(self.stages):
+    def hidden_states(self, tokens):
+        """Final-normed hidden states (B, T, dim): ``forward`` without the LM head.
 
-            def make_pre_hook(idx):
-                def pre_hook(module, grad_output):
-                    if not self.offload:
-                        return
-                    # Wait for any in-flight H2D transfers on copy_stream
-                    torch.cuda.current_stream().wait_stream(self.copy_stream)
-
-                    # Fallback if current stage wasn't prefetched yet (e.g., last stage)
-                    if self._is_on_cpu(module):
-                        module.to("cuda")
-
-                    # Prefetch up to `prefetch_stages` previous stages in reverse order
-                    with torch.cuda.stream(self.copy_stream):
-                        for offset in range(1, self.prefetch_stages + 1):
-                            prev_idx = idx - offset
-                            if prev_idx >= 0 and self._is_on_cpu(self.stages[prev_idx]):
-                                self.stages[prev_idx].to("cuda", non_blocking=True)
-
-                return pre_hook
-
-            def make_post_hook(idx):
-                def post_hook(module, grad_input, grad_output):
-                    if not self.offload:
-                        return
-                    # Wait for backward compute to finish before moving weights/grads back to CPU
-                    torch.cuda.current_stream().synchronize()
-                    module.to("cpu")
-
-                return post_hook
-
-            stage.register_full_backward_pre_hook(make_pre_hook(i))
-            stage.register_full_backward_hook(make_post_hook(i))
-
-    def forward(self, tokens):
+        The trainer uses this so the LM head + loss can run in chunks without
+        materializing the full (B, T, vocab) logits.
+        """
         x = self.embed(tokens)  # (B, T, dim)
 
         # Fast path: full model stays on GPU
         if not self.offload:
+            use_checkpoint = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
             for stage in self.stages:
-                x = stage(x)
-            return self.head(self.norm(x))
+                x = checkpoint(stage, x, use_reentrant=False) if use_checkpoint else stage(x)
+            return self.norm(x)
+
+        if torch.is_grad_enabled():
+            raise RuntimeError(
+                "offload is inference-only: run under torch.no_grad(), or build the model with offload=False"
+            )
 
         # Offload path: preload initial window [0 .. prefetch_stages] onto GPU
         initial_window = min(len(self.stages), self.prefetch_stages + 1)
@@ -141,79 +143,51 @@ class Helios(nn.Module):
                     if self._is_on_cpu(self.stages[next_prefetch_idx]):
                         self.stages[next_prefetch_idx].to("cuda", non_blocking=True)
 
-            # Save activations to CPU during forward; unpack back to CUDA during backward
-            with torch.autograd.graph.save_on_cpu(pin_memory=True):
-                x = stage(x)
+            x = stage(x)
 
             # Wait for compute on current stage before offloading it back to CPU
             torch.cuda.current_stream().synchronize()
             stage.to("cpu")
 
-        return self.head(self.norm(x))  # (B, T, vocab)
+        return self.norm(x)
+
+    def forward(self, tokens):
+        return self.head(self.hidden_states(tokens))  # (B, T, vocab)
+
+
+def count_parameters(model):
+    """Unique parameters (tied embedding / head counted once) and their size in bytes."""
+    params = {id(p): p for p in model.parameters()}.values()
+    return sum(p.numel() for p in params), sum(p.numel() * p.element_size() for p in params)
 
 
 if __name__ == "__main__":
+    import argparse
     import time
 
-    dim_size = 512
-    vocab = 49152
-    num_experts = 32
-    hidden_size = 1024
-    no_stage = 80
-    layer = Helios(vocab, no_stage, num_experts, dim_size, hidden_size)
+    from helios.model.config import load_model_config
 
-    # optimizer = AdamW8bit(
-    #     layer.parameters(),
-    #     lr=3e-4,
-    #     weight_decay=0.1,
-    # )
-    #
-    params = sum(p.numel() for p in layer.parameters())
-    size = sum(p.numel() * p.element_size() for p in layer.parameters())
-    print(f"{params:,} weights, {size / 1e6} MB")
+    parser = argparse.ArgumentParser(description="Build Helios from the model config and time a forward pass")
+    parser.add_argument("--config", default=None, help="default: configs/model/config.yaml")
+    parser.add_argument("--tokens", type=int, default=3, help="sequence length of the random input")
+    parser.add_argument("--runs", type=int, default=5)
+    args = parser.parse_args()
 
-    for device in ["cuda"]:
-        # if device == "cuda" and not torch.cuda.is_available():
-        #     continue
-        x = torch.randint(0, vocab, (1, 3), device=device)  # (B, T) token IDs
-        # optimizer.zero_grad(set_to_none=True)
-        # y = layer(x)
-        # y.pow(2).mean().backward()
-        # optimizer.step()
-        #
-        # print(x.shape)
-        # print(y.shape)
-        # assert y.shape == (1, 3, vocab)
-        # assert y.isfinite().all()
+    cfg = load_model_config(args.config)
+    layer = Helios(cfg)
 
-        # num_runs = 5
-        # optimizer.zero_grad(set_to_none=True)
-        # if device == "cuda":
-        #     torch.cuda.synchronize()
-        # start = time.perf_counter()
-        # for _ in range(num_runs):
-        #     y =layer(x)
-        #     y.pow(2).mean().backward()
-        #     optimizer.step()
-        # if device == "cuda":
-        #     torch.cuda.synchronize()
-        #
-        # elapsed = time.perf_counter() - start
-        # print(
-        #     f"Full train loop {device}: total {elapsed * 1000:.3f} ms | avg {(elapsed * 1000) / num_runs:.3f} ms per run"
-        # )
+    params, size = count_parameters(layer)
+    print(f"{params:,} weights, {size / 1e6} MB | offload {layer.offload} (prefetch {layer.prefetch_stages})")
 
-        num_runs = 5
-        with torch.no_grad():
-            if device == "cuda":
-                torch.cuda.synchronize()
-            start = time.perf_counter()
-            for _ in range(num_runs):
-                layer(x)
-            if device == "cuda":
-                torch.cuda.synchronize()
+    device = "cuda"
+    x = torch.randint(0, cfg.architecture.vocab_size, (1, args.tokens), device=device)  # (B, T) token IDs
 
-        elapsed = time.perf_counter() - start
-        print(
-            f"{device}: total {elapsed * 1000:.3f} ms | avg {(elapsed * 1000) / num_runs:.3f} ms per run"
-        )
+    with torch.no_grad():
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        for _ in range(args.runs):
+            layer(x)
+        torch.cuda.synchronize()
+
+    elapsed = time.perf_counter() - start
+    print(f"{device}: total {elapsed * 1000:.3f} ms | avg {(elapsed * 1000) / args.runs:.3f} ms per run")

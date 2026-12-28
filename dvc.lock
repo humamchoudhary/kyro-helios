@@ -1,4 +1,44 @@
 schema: '2.0'
 stages:
-  test:
-    cmd: uv run python tests/dvctest.py
+  prepare:
+    cmd: uv run python scripts/prepare_data.py --overwrite
+    deps:
+    - path: scripts/prepare_data.py
+      hash: md5
+      md5: 613f510b2e7aae7269efc431d2050fc2
+      size: 1481
+    - path: src/helios/data
+      hash: md5
+      md5: 714c402051386728c7742be15b7de385.dir
+      size: 11107
+      nfiles: 5
+    params:
+      configs/data/config.yaml:
+        eval_fraction: 0.005
+        hf:
+          name: HuggingFaceFW/fineweb-edu
+          subset: sample-10BT
+          split: train
+          text_field: text
+          streaming: true
+        local:
+          path: data/raw
+          patterns:
+          - '**/*.txt'
+          - '**/*.jsonl'
+          text_field: text
+        max_documents: 400000
+        min_characters: 32
+        output_dir: data/processed
+        source: hf
+        tokenize_batch_size: 1000
+      configs/model/config.yaml:
+        tokenizer:
+          name: HuggingFaceTB/SmolLM2-135M
+          eos_token: <|endoftext|>
+    outs:
+    - path: data/processed
+      hash: md5
+      md5: 767875792d468b001134c26b3a81582a.dir
+      size: 1676770498
+      nfiles: 3

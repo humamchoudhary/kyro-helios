@@ -1,9 +1,6 @@
 UV ?= uv
 
-# Number of GPUs to use. The model is sharded across them when sharding.shard is true.
-NGPU ?= 1
-
-.PHONY: install install-train install-infer lock prepare-data train test eval infer model version notebook-train notebook-init clean
+.PHONY: install install-train install-infer lock prepare-data train exp exp-show plots model infer test clean
 
 install: install-train
 
@@ -20,29 +17,32 @@ prepare-data:
 	$(UV) run python scripts/prepare_data.py $(ARGS)
 
 # make train                     (resume: make train ARGS="--resume artifacts/checkpoints/<run>")
-# make train NGPU=1              (single GPU)
-train: install
-	clear
-	$(UV) run torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) scripts/train.py $(ARGS)
+# Settings: configs/train/config.yaml + configs/model/config.yaml. Saved as a DVC experiment when it ends.
+train:
+	$(UV) run python scripts/train.py $(ARGS)
 
-# Build the model on the GPU(s), run one forward pass and print a summary
-# make model                     (sharded across NGPU GPUs)
-# make model NGPU=1              (single GPU)
+# Run the DVC pipeline (prepare -> train) as a tracked experiment
+# make exp ARGS="-S 'configs/train/config.yaml:optimizer.learning_rate=3e-4'"
+exp:
+	$(UV) run dvc exp run $(ARGS)
+
+exp-show:
+	$(UV) run dvc exp show $(ARGS)
+
+# HTML plots of the DVCLive metrics (make plots ARGS="diff <exp-a> <exp-b>" to compare)
+plots:
+	$(UV) run dvc plots $(if $(ARGS),$(ARGS),show)
+
+# Build the model from configs/model/config.yaml, run a timed forward pass and print its size
 model:
-	$(UV) run torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) src/helios/models/model.py $(ARGS)
+	$(UV) run python src/helios/model/model.py $(ARGS)
 
-# make infer ARGS='"The history of science" --max-new-tokens 80'
+# make infer ARGS='"The history of science" -n 80'
 infer:
-	$(UV) run --no-default-groups python scripts/infer.py $(ARGS)
-
-eval:
-	$(UV) run python scripts/eval.py $(ARGS)
+	$(UV) run python scripts/infer.py $(ARGS)
 
 test:
 	$(UV) run pytest -q $(ARGS)
-
-notebook-train: install
-	$(UV) run torchrun --standalone --nnodes=1 --nproc-per-node=$(NGPU) src/helios/models/model.py $(ARGS)
 
 clean:
 	rm -rf .venv

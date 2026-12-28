@@ -1,8 +1,59 @@
-# stages:
-#   test:
-#     cmd: uv run python tests/dvctest.py
-# metrics:
-# - dvclive/metrics.json
-# plots:
-# - dvclive/plots/metrics:
-#     x: step
+# DVC pipeline: `dvc exp run` (or `make exp`) runs whatever is out of date and records
+# the run as an experiment (params, metrics, plots). Compare with `dvc exp show`,
+# `dvc plots diff`. Override a param for one experiment:
+#   dvc exp run -S 'configs/train/config.yaml:optimizer.learning_rate=3e-4'
+stages:
+  prepare:
+    cmd: uv run python scripts/prepare_data.py --overwrite
+    deps:
+      - scripts/prepare_data.py
+      - src/helios/data
+    params:
+      - configs/data/config.yaml:
+      - configs/model/config.yaml:
+          - tokenizer
+    outs:
+      - data/processed            # cached (hardlinked from .dvc/cache)
+
+  train:
+    cmd: uv run python scripts/train.py
+    deps:
+      - scripts/train.py
+      - src/helios/model
+      - src/helios/train
+      - src/helios/data
+      - src/helios/inference
+      - src/helios/utils
+      - data/processed
+    params:
+      - configs/model/config.yaml:
+      - configs/train/config.yaml:
+    outs:                         # kept on disk between runs, not copied into the DVC cache
+      - artifacts/checkpoints:
+          cache: false
+          persist: true
+      - artifacts/runs:
+          cache: false
+          persist: true
+      - artifacts/model:
+          cache: false
+          persist: true
+
+metrics:
+  - dvclive/metrics.json
+
+params:
+  - dvclive/params.yaml
+
+plots:
+  - dvclive/plots/metrics:
+      x: step
+
+artifacts:
+  helios-solar:
+    path: artifacts/model/model.safetensors
+    type: model
+    desc: Best Helios Solar weights (lowest eval loss) exported by the trainer; model_config.yaml sits next to it
+    labels:
+      - llm
+      - helios

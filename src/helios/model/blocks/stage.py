@@ -1,25 +1,40 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from fla.layers import KimiDeltaAttention as KDA
 
-from helios.model.blocks.attn_res import AttnRes
 from helios.model.blocks.moe import MoE
 from helios.model.blocks.sdpa import SDPA
+from helios.model.config import HeliosConfig
 
 
 class Stage(nn.Module):
-    def __init__(self, num_experts, dim, hidden_dim, i, top_k=2):
-        super().__init__()
+    """One stage: pre-norm attention (SDPA or KDA) + pre-norm MoE, each with a residual.
 
-        self.moe = MoE(num_experts, dim, hidden_dim, top_k=2)
+    Stage ``i`` uses SDPA when ``i % attention.sdpa_every == 0``, otherwise KDA.
+    Every size comes from the model config.
+    """
+
+    def __init__(self, cfg: HeliosConfig, i):
+        super().__init__()
+        arch, moe, kda = cfg.architecture, cfg.moe, cfg.attention.kda
+        dim = arch.dim
+
+        self.moe = MoE(
+            moe.num_experts,
+            dim,
+            moe.hidden_dim,
+            moe.shared_hidden_dim,
+            moe.shared_gate,
+            top_k=moe.top_k,
+        )
         self.i = i
-        if i % 2 == 0:
-            self.attn = SDPA(dim)
+        self.use_kda = i % cfg.attention.sdpa_every != 0
+        if self.use_kda:
+            self.attn = KDA(hidden_size=dim, head_dim=kda.head_dim, num_heads=cfg.kda_num_heads, mode=kda.mode)
         else:
-            self.attn = KDA(hidden_size=dim, head_dim=64, num_heads=dim // 64)
-        self.norm1 = nn.RMSNorm(dim, eps=1e-6)
-        self.norm2 = nn.RMSNorm(dim, eps=1e-6)
+            self.attn = SDPA(dim, eps=arch.norm_eps)
+        self.norm1 = nn.RMSNorm(dim, eps=arch.norm_eps)
+        self.norm2 = nn.RMSNorm(dim, eps=arch.norm_eps)
 
         # self.attn_res = AttnRes(dim)
 
@@ -28,7 +43,7 @@ class Stage(nn.Module):
         _x.copy_(x)
         x = self.norm1(x)
         x = self.attn(x)
-        if self.i % 2 != 0:
+        if self.use_kda:  # fla returns (output, attentions, cache)
             x = x[0]
 
         x = x + _x
@@ -37,4 +52,3 @@ class Stage(nn.Module):
         x = self.moe(x)
         x = x + _x
         return x
-

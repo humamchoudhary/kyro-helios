@@ -1,0 +1,93 @@
+run_name: helios-solar-0.1.0-20261228-050055
+num_params: 33297920
+tokens_per_step: 2048
+model:
+  model:
+    name: helios
+    variant: solar
+    version: 0.1.0
+    description: Interleaved SDPA / Kimi Delta Attention stages, each followed 
+      by a top-k MoE with a gated shared expert
+  tokenizer:
+    name: HuggingFaceTB/SmolLM2-135M
+    eos_token: <|endoftext|>
+  architecture:
+    vocab_size: 49152
+    dim: 512
+    num_stages: 1
+    tie_embeddings: true
+    norm_eps: 1e-06
+  attention:
+    sdpa_every: 2
+    kda:
+      head_dim: 64
+      num_heads:
+      mode: chunk
+  moe:
+    num_experts: 4
+    hidden_dim: 1024
+    top_k: 2
+    shared_hidden_dim: 2048
+    shared_gate: true
+  offload:
+    enabled: false
+    prefetch_stages: 1
+train:
+  run:
+    name:
+    seed: 42
+    device: cuda
+    precision: bf16
+    compile: false
+  data:
+    processed_dir: data/processed
+    seq_len: 512
+  train:
+    max_steps: 3000
+    batch_size: 1
+    grad_accum_steps: 4
+    grad_clip: 1.0
+    loss_chunk_size: 2048
+    activation_checkpointing: true
+    log_every: 10
+    early_stopping_patience: 5
+    progress_bar: true
+  eval:
+    every: 100
+    batches: 50
+    batch_size: 128
+    sample_prompts:
+    - The history of science
+    - Capital of Pakistan
+    - Speed of light
+    sample_max_new_tokens: 64
+    sample_temperature: 0.8
+    sample_top_k: 50
+  optimizer:
+    name: adamw
+    learning_rate: 0.0004
+    betas:
+    - 0.9
+    - 0.95
+    eps: 1e-08
+    weight_decay: 0.1
+    fused: true
+  scheduler:
+    name: cosine
+    warmup_steps: 150
+    min_lr_ratio: 0.1
+  checkpoint:
+    enabled: true
+    dir: artifacts/checkpoints
+    save_every: 50
+    keep_last: 5
+    save_best: true
+    export_dir: artifacts/model
+    resume_from:
+  runs:
+    path: artifacts/runs
+  dvclive:
+    enabled: true
+    dir: dvclive
+    save_dvc_exp: true
+    monitor_system: true
