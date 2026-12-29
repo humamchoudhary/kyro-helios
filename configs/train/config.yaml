@@ -25,7 +25,7 @@ train:
   progress_bar: true           # tqdm bars (auto-off when output is not a terminal)
 
 eval:
-  every: 100                   # steps between evals
+  every: 200                   # steps between evals
   batches: 50                  # fixed eval batches per eval
   batch_size: 128
   sample_prompts:              # text generated at every eval (saved to samples.jsonl)
@@ -52,7 +52,7 @@ scheduler:
 checkpoint:
   enabled: true
   dir: artifacts/checkpoints   # <dir>/<run name>/step_XXXXXXXX/, best/, latest
-  save_every: 50               # steps between checkpoints
+  save_every: 200               # steps between checkpoints
   keep_last: 5                 # older step checkpoints are deleted
   save_best: true              # also keep <dir>/<run name>/best/ (lowest eval loss)
   export_dir: artifacts/model  # best weights + model config at a fixed path (DVC model artifact); null = off
