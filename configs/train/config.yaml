@@ -11,12 +11,12 @@ run:
 
 data:
   processed_dir: data/processed   # output of scripts/prepare_data.py
-  seq_len: 512
+  seq_len: 1024
 
 train:
   max_steps: 3000              # optimizer steps
   batch_size: 128              # micro-batch size (sequences per forward pass)
-  grad_accum_steps: 4          # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
+  grad_accum_steps: 2          # tokens per step = batch_size * grad_accum_steps * seq_len = 262,144
   grad_clip: 1.0               # max gradient norm (0 = off)
   loss_chunk_size: 2048        # tokens per LM-head + cross-entropy chunk (0 = no chunking)
   activation_checkpointing: true   # recompute each stage in backward (much less activation memory, ~30% slower)
