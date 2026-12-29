@@ -53,7 +53,7 @@ checkpoint:
   enabled: true
   dir: artifacts/checkpoints   # <dir>/<run name>/step_XXXXXXXX/, best/, latest
   save_every: 200               # steps between checkpoints
-  keep_last: 5                 # older step checkpoints are deleted
+  keep_last: 2                 # older step checkpoints are deleted
   save_best: true              # also keep <dir>/<run name>/best/ (lowest eval loss)
   export_dir: artifacts/model  # best weights + model config at a fixed path (DVC model artifact); null = off
   resume_from: null            # checkpoint folder, a file inside it, or a run folder (picks its latest)
