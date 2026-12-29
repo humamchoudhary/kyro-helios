@@ -20,7 +20,7 @@ train:
   grad_clip: 1.0               # max gradient norm (0 = off)
   loss_chunk_size: 2048        # tokens per LM-head + cross-entropy chunk (0 = no chunking)
   activation_checkpointing: true   # recompute each stage in backward (much less activation memory, ~30% slower)
-  log_every: 10                # steps between metric logs (terminal, train.log, DVCLive)
+  log_every: 2               # steps between metric logs (terminal, train.log, DVCLive)
   early_stopping_patience: 5   # evals without eval-loss improvement before stopping (0 = off)
   progress_bar: true           # tqdm bars (auto-off when output is not a terminal)
 
